@@ -176,6 +176,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined { AVCaptureDevice.requestAccess(for: .video) { _ in } }
         tapOK = startTap()
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
@@ -234,7 +235,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         post("/api/app", ["led": s != nil, "ledName": s?.localizedName ?? "", "ax": AXIsProcessTrusted(), "listen": tapOK,
                           "screen": CGPreflightScreenCaptureAccess(), "mirroring": mirror.running,
                           "devices": NativeCam.devices().map { ["id": $0.uniqueID, "name": $0.localizedName, "kind": NativeCam.kind($0)] },
-                          "camstatus": cam.status, "centerStage": AVCaptureDevice.isCenterStageEnabled]) { j in
+                          "camstatus": cam.status, "centerStage": AVCaptureDevice.isCenterStageEnabled,
+                          "camauth": AVCaptureDevice.authorizationStatus(for: .video) == .authorized]) { j in
             if let n = j?["native"] as? [String: Any] { self.applyCamera(n) }
             guard let mode = j?["mode"] as? String else { return }
             if mode != showMode { log("mode \(mode)") }

@@ -118,6 +118,8 @@ details.pop .sheet{position:absolute;right:0;top:34px;z-index:20;background:var(
 .npv i{position:absolute;border:2px solid var(--pvw);border-radius:3px;pointer-events:none;display:none}
 .npv span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--tx-3);font-size:12px;text-align:center;padding:8px}
 .nctl{display:flex;flex-direction:column;gap:8px;min-width:0}
+.nctl .hd{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#nhint{font-size:12px;color:var(--warn);line-height:1.4}
 .nctl select{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 8px}
 #nlay button.on{background:var(--pgm);color:var(--pgm-ink)}
 .camrow{display:flex;gap:10px;overflow-x:auto;padding:4px 3px 2px}
@@ -295,6 +297,7 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
      <div class="seg" id="nlay"><button data-l="full">Full</button><button data-l="pip">Corner</button><button data-l="off">Off</button></div>
      <div class="seg" id="nzoom"><button data-z="1">1×</button><button data-z="1.5">1.5×</button><button data-z="2">2×</button><button data-z="3">3×</button></div>
      <span class="switch" id="ncs" role="switch" tabindex="0"><i></i>Center Stage</span>
+     <div id="nhint"></div>
     </div>
    </div>
    <div class="camrow" id="camrow"></div>
@@ -480,6 +483,9 @@ function renderNative() {
     $('ndev').innerHTML = `<option value="">No camera</option>` + devs.map(d => `<option value="${esc(d.id)}" ${d.id === n.id ? 'selected' : ''}>${esc(label(d))}</option>`).join('')
       + (n.id && !devs.find(d => d.id === n.id) ? `<option value="${esc(n.id)}" selected>Saved camera (not connected)</option>` : '');
   }
+  const dev = devs.find(d => d.id === n.id);
+  $('nhint').textContent = !n.id ? '' : S.app.camauth === false ? 'Event Runner has no camera access: System Settings, Privacy & Security, Camera, turn on Event Runner, then reopen it.'
+    : st === 'live' && dev && dev.kind === 'iphone' && (S.cams || []).length ? 'Picture black? Close the browser camera page on that iPhone: an iPhone can be Continuity Camera or a browser camera, not both.' : '';
   $('nstatus').textContent = !n.id ? '' : st === 'live' ? (n.layout === 'off' ? 'Ready' : n.layout === 'pip' ? 'On LED · corner' : 'On LED') : st === 'starting' ? 'Waking the camera…' : 'Not connected. Unlock the iPhone and put it near the Mac';
   document.querySelectorAll('#nlay button').forEach(b => b.classList.toggle('on', b.dataset.l === n.layout && n.layout !== 'off'));
   document.querySelectorAll('#nzoom button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.z - (n.zoom || 1)) < 0.01));
@@ -513,7 +519,7 @@ function renderCams() {
   $('camrow').innerHTML = cams.map(c => {
     const live = cs.id === c.id;
     return `<div class="cam ${live ? 'live' : ''}" data-cam="${esc(c.id)}"><div class="vid">${LOCAL && CAMS[c.id] ? '<video autoplay muted playsinline></video>' : '<span>' + (LOCAL ? 'Connecting…' : 'Live on the Mac') + '</span>'}</div>
-      <div class="nm"><span class="mono muted" style="font-size:11px">CAM ${c.slot || '?'}</span><b>${esc(c.name)}</b>${live ? `<i>${cs.layout === 'pip' ? 'CORNER' : 'ON LED'}</i>` : ''}</div>
+      <div class="mono muted" style="font-size:11px">CAM ${c.slot || '?'}</div><div class="nm"><b>${esc(c.name)}</b>${live ? `<i>${cs.layout === 'pip' ? 'CORNER' : 'ON LED'}</i>` : ''}</div>
       <div class="acts"><button data-act="full" class="${live && cs.layout === 'full' ? 'on' : ''}">Full</button><button data-act="pip" class="${live && cs.layout === 'pip' ? 'on' : ''}">Corner</button>${live ? '<button data-act="off">Off</button>' : ''}</div></div>`;
   }).join('') + (LOCAL ? `<button class="addcam" id="addcam">+ Phone camera</button>` : '');
   document.querySelectorAll('#camrow [data-cam]').forEach(el => { const v = el.querySelector('video'); if (v) { v.srcObject = CAMS[el.dataset.cam]; v.play().catch(() => {}); } });

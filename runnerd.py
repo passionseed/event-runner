@@ -561,7 +561,9 @@ class H(BaseHTTPRequestHandler):
                     for k in ("cx", "cy"):
                         if k in d: n[k] = max(0.0, min(1.0, float(d[k])))
                     if "centerStage" in d: n["centerStage"] = bool(d["centerStage"])
-                    if n["layout"] != "off": S["black"] = False
+                    if n["layout"] != "off":
+                        S["black"] = False
+                        S.setdefault("camshow", {})["id"] = None   # one camera on the LED at a time
                 changed()
                 if "id" in d: threading.Thread(target=obs_follow_camera, args=(n["id"],), daemon=True).start()
             elif p == "/api/rtc":
@@ -575,7 +577,9 @@ class H(BaseHTTPRequestHandler):
                     cs = S.setdefault("camshow", {"id": None, "layout": "full"})
                     if "id" in d: cs["id"] = d["id"] or None
                     if d.get("layout") in ("full", "pip"): cs["layout"] = d["layout"]
-                    if cs["id"]: S["black"] = False
+                    if cs["id"]:
+                        S["black"] = False
+                        S.setdefault("native", {})["layout"] = "off"   # one camera on the LED at a time
                 changed()
                 rtc_reconcile()
             elif p == "/api/music": music(d.get("action"), d.get("vol"))
@@ -585,10 +589,10 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, json.dumps({"result": obs_setup()}))
                 obs_do(d)
             elif p == "/api/app":   # health ping from the Swift shell
-                before = (APP.get("devices"), APP.get("camstatus"))
-                APP.update({k: d[k] for k in ("led", "ledName", "ax", "listen", "screen", "mirroring", "devices", "camstatus", "centerStage") if k in d})
+                before = (APP.get("devices"), APP.get("camstatus"), APP.get("camauth"))
+                APP.update({k: d[k] for k in ("led", "ledName", "ax", "listen", "screen", "mirroring", "devices", "camstatus", "centerStage", "camauth") if k in d})
                 APP["seen"] = time.time()
-                if (APP.get("devices"), APP.get("camstatus")) != before: broadcast()
+                if (APP.get("devices"), APP.get("camstatus"), APP.get("camauth")) != before: broadcast()
                 return self.send(200, json.dumps({"mode": S["mode"], "rev": S["rev"], "native": S.get("native")}))
             else: return self.send(404, '{"error":"no such endpoint"}')
         except Exception as e:
