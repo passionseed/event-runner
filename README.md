@@ -4,6 +4,15 @@ One Mac runs the whole show: every deck in one player on the LED, a clicker that
 
 No capture card, no video switcher, no second computer: one MacBook, an LED wall over HDMI, a clicker, and a phone. Built by [PassionSeed](https://www.passionseed.org) on 2026-12-14 after running the Elemental Hackathon Demo Day (12 Dec 2026) this way. There, decks lived in different apps (Chrome, Canva in Dia, Preview), the LED was a macOS Space that could be swiped away, and the clicker sent keys to whatever was focused.
 
+
+![Operator panel](docs/panel.png)
+
+| LED | Phone remote |
+|---|---|
+| ![LED with pitch timer](docs/led.png) | <img src="docs/phone.png" width="260" alt="Phone remote"> |
+
+Screenshots use a demo show with made-up teams.
+
 ## Run it
 
 1. Plug in the LED, set it to **extended** (not mirrored).
@@ -43,7 +52,7 @@ Canva: best is Share → Download → PDF. A Canva link works as a live laptop m
 
 - `app/EventRunner.swift` → `Event Runner.app` (`./build.sh`). Borderless LED window on the external display, on every Space, above other apps, ignores the mouse. Operator window on the laptop. Event tap for the clicker. ScreenCaptureKit mirror of the laptop display (minus this app's windows) for Laptop screen mode. Keeps the Mac awake. Starts `runnerd.py` and restarts it if it dies. No LED plugged in → a small LED preview window.
 - `runnerd.py` (port 8720): show state, import, API, server-sent events. State is saved to `~/EventRunner/shows/<show>/show.json`, so a restart comes back on the same slide.
-- `web/led.html` (the LED), `web/op.html` (laptop panel and phone).
+- `web/led.html` (the LED), `web/op.html` (laptop panel and phone). Design brief in `PRODUCT.md`. Libre Franklin is bundled under the OFL (`web/fonts/`).
 - Data and decks live in `~/EventRunner/`, never in this repo (student decks).
 - Logs: `~/EventRunner/app.log`, `~/EventRunner/runnerd.log`.
 
