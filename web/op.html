@@ -198,6 +198,11 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
 .ctrls input{flex:1;min-width:60px}
 .scenes{display:flex;gap:6px;flex-wrap:wrap}
 .scenes button.on{background:var(--pgm-wash);border-color:var(--pgm);color:var(--pgm-ink)}
+.golive{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px;margin-top:2px}
+.tgt{display:inline-flex;align-items:center;gap:5px;color:var(--tx-2);font-size:12px}
+.tgt input{width:auto;accent-color:var(--pgm)}
+#livebtn.on{background:var(--pgm);border-color:var(--pgm);color:var(--pgm-ink)}
+.golive select{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px}
 .credit{display:flex;align-items:center;gap:6px;color:var(--tx-3);font-size:11px}
 .logo{font-family:"Libre Franklin",var(--ui);letter-spacing:-.06em;font-size:13px;color:var(--tx-2)}
 .logo b{font-weight:700;font-style:italic}.logo span{font-weight:400}
@@ -322,6 +327,15 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
    <div class="hd"><span class="lbl">Recording</span><span class="credit">Event Runner · <span class="logo"><b>passion</b><span>seed</span></span></span></div>
    <div id="obs" class="now">OBS is not running. Recording is optional.</div>
    <div class="scenes" id="scenes"></div>
+   <div class="golive" id="golive">
+    <div class="ctrls"><label class="tgt"><input type="checkbox" data-t="youtube" checked> YouTube</label><label class="tgt"><input type="checkbox" data-t="facebook" checked> Facebook</label>
+     <button id="livebtn" style="margin-left:auto">Go live</button></div>
+    <div id="livemsg" class="muted" style="font-size:12px"></div>
+    <details id="keys"><summary class="muted" style="font-size:12px;cursor:pointer">Stream keys</summary>
+     <div class="ctrls" style="margin-top:6px"><select id="kplat"><option value="youtube">YouTube</option><option value="facebook">Facebook</option></select>
+      <input id="kval" type="password" placeholder="Paste stream key" autocomplete="off"><button id="ksave">Save</button></div>
+     <div class="muted" style="font-size:11px;margin-top:4px">YouTube Studio → Go live → Stream key. Facebook → Live Producer → Streaming software → Stream key. Saved on this Mac only.</div></details>
+   </div>
   </section>
  </footer>
   </main>
@@ -442,6 +456,7 @@ function render() {
   if ($('obssetup')) $('obssetup').onclick = () => { $('obssetup').disabled = true; $('obssetup').textContent = 'Adding…';
     post('/api/obs', {setup: true}).then(r => { if (r.error) alert('OBS: ' + r.error); }); };
   $('scenes').innerHTML = ob.ok ? ob.scenes.map(s => `<button class="${s === ob.scene ? 'on' : ''}" data-scene="${esc(s)}">${esc(s)}</button>`).join('') : '';
+  renderLive();
   // status chips
   const a = S.app, c = [];
   const chip = (cls, text, title) => c.push(`<span class="chip ${cls}" title="${esc(title || '')}"><i></i>${esc(text)}</span>`);
@@ -510,6 +525,27 @@ $('nzoom').onclick = e => { const z = e.target.dataset.z; if (z) post('/api/nati
 $('ncs').onclick = () => post('/api/native', {centerStage: !(S.native || {}).centerStage});
 $('npv').onclick = e => { const r = $('npv').getBoundingClientRect(); post('/api/native', {cx: (e.clientX - r.left) / r.width, cy: (e.clientY - r.top) / r.height}); };
 const LOCAL = ['127.0.0.1', 'localhost'].includes(location.hostname);
+const PNAME = {youtube: 'YouTube', facebook: 'Facebook'};
+function renderLive() {
+  const L = S.live || {ready: {}}, ob = S.obs || {};
+  document.querySelectorAll('.tgt input').forEach(c => { c.disabled = !L.ready[c.dataset.t] || L.on; if (!L.ready[c.dataset.t]) c.checked = false; });
+  $('livebtn').classList.toggle('on', !!L.on); $('livebtn').textContent = L.on ? 'End live' : 'Go live';
+  $('livebtn').disabled = !L.on && (!ob.ok || !Object.values(L.ready).some(Boolean));
+  const el = Math.max(0, Math.round(Date.now() / 1000 + skew - (L.since || 0)));
+  $('livemsg').innerHTML = L.on ? `<span class="mono" style="color:var(--pgm)">● LIVE ${Math.floor(el / 3600)}:${String(Math.floor(el % 3600 / 60)).padStart(2, '0')}:${String(el % 60).padStart(2, '0')}</span> · ${L.targets.map(t => PNAME[t]).join(' + ')}${L.error ? '<br><span style="color:var(--warn)">' + esc(L.error) + '</span>' : ''}`
+    : !ob.ok ? 'Open OBS to go live.' : !Object.values(L.ready).some(Boolean) ? 'Add a stream key below.' : `Streams the current OBS scene to the ticked platforms.${L.error ? '<br><span style="color:var(--warn)">' + esc(L.error) + '</span>' : ''}`;
+  $('keys').style.display = LOCAL ? '' : 'none';
+}
+setInterval(() => { if (S && S.live && S.live.on) renderLive(); }, 1000);
+$('livebtn').onclick = () => {
+  const L = S.live || {};
+  if (L.on) { if (confirm('End the live stream on ' + L.targets.map(t => PNAME[t]).join(' and ') + '?')) post('/api/live', {action: 'stop'}); return; }
+  const t = [...document.querySelectorAll('.tgt input')].filter(c => c.checked && !c.disabled).map(c => c.dataset.t);
+  if (!t.length) return alert('Tick YouTube or Facebook first.');
+  if (confirm(`Go live on ${t.map(x => PNAME[x]).join(' and ')} now? Everyone who can see the channel will see this stream.`))
+    post('/api/live', {action: 'start', targets: t}).then(r => { if (r.error) alert('Could not go live: ' + r.error); });
+};
+$('ksave').onclick = () => { const v = $('kval').value.trim(); if (!v) return; post('/api/live/key', {platform: $('kplat').value, key: v}).then(() => { $('kval').value = ''; $('keys').open = false; }); };
 let CAMS = {}, camKey = '';
 function renderCams() {
   if (!S) return;

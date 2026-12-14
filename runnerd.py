@@ -95,6 +95,7 @@ def public():
     slots = S.get("camslots", [])
     d["cams"] = sorted([{"id": i, "name": r["name"], "since": r["since"], "slot": slots.index(i) + 1 if i in slots else 0}
                         for i, r in list(RTC.items()) if r["role"] == "cam"], key=lambda c: c["slot"] or 99)
+    d["live"] = live_public()
     d["imports"] = IMPORTS[-8:]; d["music"] = music_status(); d["obs"] = OBS_STATE; d["now"] = time.time()
     return d
 
@@ -321,6 +322,78 @@ def obs_setup():
                 c.set_scene_item_transform(scene, iid, {"positionX": 1920 - 24 - 448, "positionY": 1080 - 24 - 252,
                                                         "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsWidth": 448, "boundsHeight": 252})
     return {"scenes": [x[0] for x in scenes], "new": made}
+
+# ---------------- going live (YouTube and Facebook at once) ----------------
+LIVE_F = f"{CFG}/live.json"            # stream keys, this Mac only (chmod 600), never sent to any page
+RELAY_PORT = 1936
+PLATFORMS = {"youtube": "rtmp://a.rtmp.youtube.com/live2", "facebook": "rtmps://live-api-s.facebook.com:443/rtmp"}
+LIVE = {"on": False, "since": 0.0, "targets": [], "proc": None, "error": "", "prev_service": None}
+
+def live_cfg():
+    try: c = json.load(open(LIVE_F))
+    except Exception:
+        c = {}
+        try:   # first run: reuse the Facebook key saved for Demo Day
+            fb = json.load(open(os.path.expanduser("~/.config/obs-demoday/fb-stream.json")))
+            if fb.get("key"): c["facebook"] = {"url": fb.get("server") or PLATFORMS["facebook"], "key": fb["key"]}
+        except Exception: pass
+    for k, u in PLATFORMS.items(): c.setdefault(k, {"url": u, "key": ""})
+    return c
+
+def live_save(c):
+    tmp = LIVE_F + ".tmp"; open(tmp, "w").write(json.dumps(c)); os.chmod(tmp, 0o600); os.replace(tmp, LIVE_F)
+
+def redact(text, c):
+    for v in c.values():
+        if v.get("key"): text = text.replace(v["key"], "•••")
+    return text
+
+def live_public():
+    c = live_cfg()
+    return {"on": LIVE["on"], "since": LIVE["since"], "targets": LIVE["targets"], "error": LIVE["error"],
+            "ready": {k: bool(v.get("key")) for k, v in c.items()}}
+
+def live_watch(proc, c):
+    """Relay log: keep the last error, keys removed. A target that fails is skipped; the others keep going."""
+    for line in iter(proc.stderr.readline, b""):
+        t = redact(line.decode(errors="ignore").strip(), c)
+        if t and any(w in t.lower() for w in ("error", "failed", "refused", "denied", "timed out")): LIVE["error"] = t[-200:]; broadcast()
+    if LIVE["proc"] is proc and LIVE["on"]:
+        LIVE["error"] = LIVE["error"] or "The stream relay stopped"; broadcast()
+
+def live_start(targets):
+    c = live_cfg()
+    targets = [t for t in targets if t in PLATFORMS and c[t].get("key")]
+    if not targets: raise RuntimeError("Add a stream key first")
+    if LIVE["on"]: live_stop()
+    outs = "|".join(f"[f=flv:onfail=ignore]{c[t]['url'].rstrip('/')}/{c[t]['key']}" for t in targets)
+    ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    proc = subprocess.Popen([ff, "-hide_banner", "-loglevel", "warning", "-listen", "1", "-i", f"rtmp://127.0.0.1:{RELAY_PORT}/live/er",
+                             "-c", "copy", "-map", "0", "-f", "tee", outs], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    LIVE.update(proc=proc, targets=targets, error="")
+    threading.Thread(target=live_watch, args=(proc, c), daemon=True).start()
+    time.sleep(0.6)
+    ob = obs_client()
+    try:
+        prev = ob.get_stream_service_settings(); LIVE["prev_service"] = (prev.stream_service_type, prev.stream_service_settings)
+    except Exception: LIVE["prev_service"] = None
+    ob.set_stream_service_settings("rtmp_custom", {"server": f"rtmp://127.0.0.1:{RELAY_PORT}/live", "key": "er", "use_auth": False})
+    ob.start_stream()
+    LIVE.update(on=True, since=time.time()); broadcast()
+
+def live_stop():
+    LIVE["on"] = False
+    try:
+        ob = obs_client()
+        if ob.get_stream_status().output_active: ob.stop_stream(); time.sleep(1)
+        if LIVE.get("prev_service"): ob.set_stream_service_settings(*LIVE["prev_service"])   # put OBS back as it was
+    except Exception as e: print("live stop:", e, flush=True)
+    p = LIVE.get("proc")
+    if p and p.poll() is None:
+        p.terminate()
+        try: p.wait(5)
+        except Exception: p.kill()
+    LIVE.update(proc=None, targets=[], since=0.0); broadcast()
 
 def obs_follow_camera(dev):
     """Point OBS's "Event Runner camera" source at the camera picked in the panel."""
@@ -582,6 +655,15 @@ class H(BaseHTTPRequestHandler):
                         S.setdefault("native", {})["layout"] = "off"   # one camera on the LED at a time
                 changed()
                 rtc_reconcile()
+            elif p == "/api/live":
+                if d.get("action") == "start": live_start(list(d.get("targets") or []))
+                elif d.get("action") == "stop": live_stop()
+            elif p == "/api/live/key":   # stream keys are entered on this Mac only
+                if not is_local(self): return self.send(403, '{"error":"only on the Mac"}')
+                if d.get("platform") not in PLATFORMS: return self.send(400, '{"error":"unknown platform"}')
+                c = live_cfg(); c[d["platform"]]["key"] = str(d.get("key", "")).strip()[:200]
+                if d.get("url"): c[d["platform"]]["url"] = str(d["url"]).strip()[:300]
+                live_save(c); broadcast()
             elif p == "/api/music": music(d.get("action"), d.get("vol"))
             elif p == "/api/obs":
                 if d.get("setup"):
