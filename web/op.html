@@ -380,7 +380,7 @@ function render() {
   else if (S.mode === 'share') pgm.innerHTML = `<div class="card">${ICON.laptop}<b>Laptop screen</b><span>The LED mirrors this Mac</span></div>`;
   else monitor(pgm, it, S.cur.page, 'ON LED');
   const csh = S.camshow || {};
-  if (csh.id && S.mode !== 'share' && !S.black) {
+  if (csh.id && (S.cams || []).some(c => c.id === csh.id) && S.mode !== 'share' && !S.black) {
     const st = LOCAL && CAMS[csh.id], nm = ((S.cams || []).find(c => c.id === csh.id) || {}).name || 'Camera';
     const box = csh.layout === 'pip' ? 'position:absolute;right:3%;bottom:4%;width:30%;aspect-ratio:16/9;border-radius:4px;overflow:hidden;background:#000' : 'position:absolute;inset:0;background:#000';
     pgm.insertAdjacentHTML('beforeend', `<div style="${box}">${st ? '<video autoplay muted playsinline style="width:100%;height:100%;object-fit:cover"></video>' : `<div class="card"><b>${esc(nm)}</b><span>camera</span></div>`}</div>`);
