@@ -348,9 +348,8 @@ def is_local(h):
     if h.client_address[0] not in ("127.0.0.1", "::1") or getattr(h.server, "remote_only", False): return False
     if host_of(h.headers.get("Host")) not in ("127.0.0.1", "localhost", "::1"): return False
     origin = h.headers.get("Origin")
-    if origin and origin != "null":
-        o = urllib.parse.urlparse(origin)
-        if (o.hostname or "") not in ("127.0.0.1", "localhost") or (o.port or 80) != PORT: return False
+    if origin is not None and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"): return False   # fail closed, "null" too
+    if (h.headers.get("Sec-Fetch-Site") or "same-origin") not in ("same-origin", "none"): return False          # <img>/<form> from other sites
     return True
 CT = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
       ".png": "image/png", ".svg": "image/svg+xml", ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".mov": "video/quicktime",
