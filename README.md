@@ -2,7 +2,7 @@
 
 One Mac runs the whole show: every deck in one player on the LED, a clicker that works from anywhere, and an operator panel on the laptop screen and on a phone.
 
-Built 2026-12-14 after Elemental Demo Day (12 Dec). There, decks lived in different apps (Chrome, Canva in Dia, Preview), the LED was a macOS Space that could be swiped away, and the clicker sent keys to whatever was focused.
+No capture card, no video switcher, no second computer: one MacBook, an LED wall over HDMI, a clicker, and a phone. Built by [PassionSeed](https://www.passionseed.org) on 2026-12-14 after running the Elemental Hackathon Demo Day (12 Dec 2026) this way. There, decks lived in different apps (Chrome, Canva in Dia, Preview), the LED was a macOS Space that could be swiped away, and the clicker sent keys to whatever was focused.
 
 ## Run it
 
@@ -47,6 +47,10 @@ Canva: best is Share → Download → PDF. A Canva link works as a live laptop m
 - Data and decks live in `~/EventRunner/`, never in this repo (student decks).
 - Logs: `~/EventRunner/app.log`, `~/EventRunner/runnerd.log`.
 
+## Requirements
+
+macOS 14+, Apple Silicon, Xcode command line tools (`swiftc`), Python 3, [uv](https://github.com/astral-sh/uv) for the venv (`uv venv && uv pip install obsws-python segno`), `pdftoppm` (poppler) for PDFs, LibreOffice for PowerPoint, Keynote for `.key`. Build with `./build.sh` (signs with your Apple Development identity if you have one, otherwise ad hoc).
+
 ## Not in the MVP yet
 
 - Speaker notes / presenter view, and per-slide timing.
@@ -56,4 +60,8 @@ Canva: best is Share → Download → PDF. A Canva link works as a live laptop m
 
 ## Tested (2026-12-14, headless)
 
-10 PDF decks + a PPTX + the Elemental HTML deck imported in under 3 s, in drop order. Clicker dry run through all 10 decks: 0 dead clicks, the over-click at each deck end stays put. Web deck steps with →/←. LED, QR overlay, timer, laptop panel and phone layout checked in screenshots. The Swift app compiles and is signed; it has not been launched yet (needs the permission prompts on Big's screen).
+10 PDF decks + a PPTX + the Elemental HTML deck imported in under 3 s, in drop order. Clicker dry run through all 10 decks: 0 dead clicks, the over-click at each deck end stays put. Web deck steps with →/←. LED, QR overlay, timer, laptop panel and phone layout checked in screenshots. The Swift app compiles and is signed; it has not been run with a real LED yet.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
