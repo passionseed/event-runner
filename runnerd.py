@@ -337,8 +337,21 @@ def obs_do(d):
     if d.get("scene"): c.set_current_program_scene(d["scene"])
 
 # ---------------- HTTP ----------------
-def is_local(h):   # the Tailscale proxy port is never "this Mac", even though it connects from 127.0.0.1
-    return h.client_address[0] in ("127.0.0.1", "::1") and not getattr(h.server, "remote_only", False)
+def host_of(v):
+    v = (v or "").strip().lower()
+    if v.startswith("["): return v[1:v.find("]")]
+    return v.rsplit(":", 1)[0] if v.count(":") == 1 else v
+
+def is_local(h):
+    """Trusted as "this Mac" only when it really is: loopback address, a loopback Host header (stops DNS rebinding),
+    not the Tailscale proxy port, and no foreign web page behind it (stops other sites posting commands)."""
+    if h.client_address[0] not in ("127.0.0.1", "::1") or getattr(h.server, "remote_only", False): return False
+    if host_of(h.headers.get("Host")) not in ("127.0.0.1", "localhost", "::1"): return False
+    origin = h.headers.get("Origin")
+    if origin and origin != "null":
+        o = urllib.parse.urlparse(origin)
+        if (o.hostname or "") not in ("127.0.0.1", "localhost") or (o.port or 80) != PORT: return False
+    return True
 CT = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
       ".png": "image/png", ".svg": "image/svg+xml", ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".mov": "video/quicktime",
       ".webm": "video/webm", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json", ".gif": "image/gif", ".webp": "image/webp"}
