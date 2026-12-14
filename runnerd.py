@@ -297,7 +297,7 @@ def obs_setup():
         return name, path
     # scenes and sources share one namespace in OBS, so sources get their own names
     sources = [src("Event Runner program", "/program")] + [src(f"Phone cam {n}", f"/obscam?slot={n}") for n in range(1, ncams + 1)]
-    scenes = [("ER Program", ["Event Runner program"]), ("ER Camera", ["ER Camera"]), ("ER Program + Camera", ["Event Runner program", "ER Camera"]),
+    scenes = [("ER Program", ["Event Runner program"]), ("ER Camera", ["Event Runner camera"]), ("ER Program + Camera", ["Event Runner program", "Event Runner camera"]),
               ("ER Program + Cam 1", ["Event Runner program", "Phone cam 1"])] + \
              [(f"ER Cam {n}", [f"Phone cam {n}"]) for n in range(1, ncams + 1)]
     made = []
@@ -307,7 +307,7 @@ def obs_setup():
         present = {i["sourceName"] for i in c.get_scene_item_list(scene).scene_items}
         for name in items:
             if name in present: continue
-            if name not in have_in and name == "ER Camera":
+            if name not in have_in and name == "Event Runner camera":
                 c.create_input(scene, name, "macos-avcapture", {"device": (S.get("native") or {}).get("id") or "", "use_preset": True,
                                "preset": "AVCaptureSessionPreset1920x1080"}, True)
                 have_in.add(name)
@@ -316,18 +316,18 @@ def obs_setup():
                                "fps": 30, "reroute_audio": False, "shutdown": False, "restart_when_active": False}, True)
                 have_in.add(name)
             else: c.create_scene_item(scene, name, True)
-            if (scene, name) in (("ER Program + Cam 1", "Phone cam 1"), ("ER Program + Camera", "ER Camera")):   # corner picture, 24 px from the edges
+            if (scene, name) in (("ER Program + Cam 1", "Phone cam 1"), ("ER Program + Camera", "Event Runner camera")):   # corner picture, 24 px from the edges
                 iid = c.get_scene_item_id(scene, name).scene_item_id
                 c.set_scene_item_transform(scene, iid, {"positionX": 1920 - 24 - 448, "positionY": 1080 - 24 - 252,
                                                         "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsWidth": 448, "boundsHeight": 252})
     return {"scenes": [x[0] for x in scenes], "new": made}
 
 def obs_follow_camera(dev):
-    """Point OBS's "ER Camera" source at the camera picked in the panel."""
+    """Point OBS's "Event Runner camera" source at the camera picked in the panel."""
     try:
         c = obs_client()
-        if dev and "ER Camera" in {i["inputName"] for i in c.get_input_list().inputs}:
-            c.set_input_settings("ER Camera", {"device": dev}, True)
+        if dev and "Event Runner camera" in {i["inputName"] for i in c.get_input_list().inputs}:
+            c.set_input_settings("Event Runner camera", {"device": dev}, True)
     except Exception as e: print("obs camera follow:", e, flush=True)
 
 def obs_do(d):
