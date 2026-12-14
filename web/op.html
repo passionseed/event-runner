@@ -47,6 +47,9 @@ input[type=range]{padding:0;border:0;background:none;accent-color:var(--tx-2)}
 @keyframes blink{50%{opacity:.25}}
 .phbtn{display:inline-flex;align-items:center;height:28px;padding:0 10px;border:1px solid var(--line-2);border-radius:6px;background:var(--raise);color:var(--tx);font-size:12px;font-weight:500}
 .phbtn:hover{background:var(--raise-2)}
+.phbtn span{margin-left:6px;font:600 11px var(--mono);background:var(--pvw-wash);color:var(--pvw);padding:1px 6px;border-radius:9px}
+.phbtn span:empty{display:none}
+.phrow{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--line)}
 .clock{font:600 15px var(--mono);font-variant-numeric:tabular-nums;color:var(--tx);min-width:76px;text-align:right}
 details.pop{position:relative}
 details.pop summary{list-style:none;cursor:pointer}
@@ -206,8 +209,15 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
  <header class="top">
   <span class="name">Event Runner</span><span class="show" id="show"></span>
   <div class="chips" id="chips"></div>
-  <details class="pop hide-m" id="phonepop"><summary class="phbtn" title="Control from your phone">Phone remote</summary>
-   <div class="sheet"><div class="lbl" style="margin-bottom:8px">Scan with a phone on the same Tailscale network</div><div id="phoneqr" class="muted">Tailscale is not running.</div></div></details>
+  <details class="pop hide-m" id="phonepop"><summary class="phbtn" title="Control from phones">Phones<span id="phcount"></span></summary>
+   <div class="sheet" style="width:300px">
+    <div class="seg" id="netpick" style="margin-bottom:10px"><button data-net="lan" class="on">Same Wi-Fi</button><button data-net="tailnet">Tailscale</button></div>
+    <div id="phoneqr" class="muted">Looking for a network…</div>
+    <div class="muted" style="margin-top:8px;font-size:12px">Any number of phones can scan this. They all get full control.</div>
+    <div class="lbl" style="margin:14px 0 6px">Connected</div>
+    <div id="phlist" class="muted" style="font-size:12px">No phones yet</div>
+    <button id="kick" style="width:100%;margin-top:12px">Disconnect all phones</button>
+   </div></details>
   <span class="clock" id="clock">--:--:--</span>
  </header>
 
@@ -381,6 +391,9 @@ function render() {
     chip(a.screen ? 'ok' : 'bad', 'Mirror', a.screen ? 'Laptop screen mode is ready' : 'Allow Screen Recording for Event Runner in System Settings');
   }
   $('chips').innerHTML = c.join('');
+  const rm = S.remotes || [];
+  $('phcount').textContent = rm.length || '';
+  $('phlist').innerHTML = rm.length ? rm.map(r => `<div class="phrow"><span style="color:var(--tx)">${esc(r.kind)} <span class="mono muted">·${esc(r.ip)}</span></span><span class="mono">${Math.max(0, Math.round((Date.now() / 1000 + skew - r.since) / 60))} min</span></div>`).join('') : 'No phones yet';
   tick();
 }
 const fmt = s => { const neg = s < 0; s = Math.abs(Math.round(s)); return (neg ? '+' : '') + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -453,11 +466,23 @@ window.addEventListener('keydown', e => {
 function connect() {
   const es = new EventSource('/events');
   es.addEventListener('state', e => { S = JSON.parse(e.data); skew = S.now - Date.now() / 1000; $('conn').style.display = 'none'; render(); });
-  es.onerror = () => { $('conn').style.display = 'block'; };
+  es.onerror = () => {
+    $('conn').style.display = 'block';
+    fetch('/api/state').then(r => { if (r.status === 403) { es.close(); $('conn').textContent = 'This phone was disconnected. Scan the new QR code on the Mac.'; } }).catch(() => {});
+  };
 }
 connect();
-if (['127.0.0.1', 'localhost'].includes(location.hostname))
-  fetch('/api/link').then(r => r.json()).then(d => { if (d.tailnet) $('phoneqr').innerHTML = `<img src="/api/qr.svg?u=${encodeURIComponent(d.tailnet)}" alt="Phone remote QR code">`; }).catch(() => {});
+let LINKS = {}, net = 'lan';
+function showQR() {
+  const u = LINKS[net];
+  $('phoneqr').innerHTML = u ? `<img src="/api/qr.svg?u=${encodeURIComponent(u)}" alt="Phone remote QR code">`
+    : (net === 'lan' ? 'This Mac is not on Wi-Fi or Ethernet.' : 'Tailscale is not running on this Mac.');
+  document.querySelectorAll('#netpick button').forEach(b => b.classList.toggle('on', b.dataset.net === net));
+}
+const loadLinks = () => fetch('/api/link').then(r => r.json()).then(d => { LINKS = d; if (!d.lan && d.tailnet) net = 'tailnet'; showQR(); }).catch(() => {});
+$('netpick').onclick = e => { if (e.target.dataset.net) { net = e.target.dataset.net; showQR(); } };
+$('kick').onclick = () => { if (confirm('Disconnect every phone? They will need to scan the new QR code.')) post('/api/kick').then(loadLinks); };
+if (['127.0.0.1', 'localhost'].includes(location.hostname)) { loadLinks(); $('phonepop').addEventListener('toggle', loadLinks); }
 else $('phonepop').style.display = 'none';
 </script>
 </body></html>

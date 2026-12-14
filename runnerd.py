@@ -25,7 +25,8 @@ PDFTOPPM = shutil.which("pdftoppm") or "/opt/homebrew/bin/pdftoppm"
 SOFFICE = shutil.which("soffice") or "/opt/homebrew/bin/soffice"
 
 LOCK = threading.RLock()
-CLIENTS = []          # SSE queues
+CLIENTS = {}          # SSE queue -> {ip, kind, since, local}
+LAST_STEP = [0.0]     # two phones pressing Next together count once
 APP = {"seen": 0}     # health reported by the Swift shell
 IMPORTS = []          # [{name, status, error}]
 
@@ -43,12 +44,13 @@ def public():
     with LOCK:
         d = json.loads(json.dumps(S))
     d["app"] = {**APP, "alive": time.time() - APP["seen"] < 3}
+    d["remotes"] = [{"kind": c["kind"], "ip": c["ip"].split(".")[-1], "since": c["since"]} for c in list(CLIENTS.values()) if not c["local"]]
     d["imports"] = IMPORTS[-8:]; d["music"] = music_status(); d["obs"] = OBS_STATE; d["now"] = time.time()
     return d
 
 def broadcast(event="state", data=None):
     msg = f"event: {event}\ndata: {json.dumps(data if data is not None else public(), ensure_ascii=False)}\n\n".encode()
-    for q in list(CLIENTS):
+    for q in list(CLIENTS.keys()):
         try: q.put_nowait(msg)
         except Exception: pass
 
@@ -79,6 +81,9 @@ def go(i=None, page=None):
 def step(d):
     """Clicker next/back. Slides move a page; web decks get the arrow key; links pass (the app forwards the key)."""
     with LOCK:
+        now = time.time()
+        if now - LAST_STEP[0] < 0.25: return "debounced"
+        LAST_STEP[0] = now
         it = item()
         if S["black"]: S["black"] = False; changed(); return "unblack"
         if not it: return "empty"
@@ -285,9 +290,14 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/link":   # phone link, only shown to the local operator
             if not is_local(self): return self.send(403, "local only", "text/plain")
             ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
-            return self.send(200, json.dumps({"tailnet": f"http://{ts}:{PORT}/?k={TOKEN}" if ts else ""}))
+            lan = lan_ip()
+            return self.send(200, json.dumps({"tailnet": f"http://{ts}:{PORT}/?k={TOKEN}" if ts else "",
+                                              "lan": f"http://{lan}:{PORT}/?k={TOKEN}" if lan else ""}))
         if p == "/events":
-            q = queue.Queue(maxsize=200); CLIENTS.append(q)
+            q = queue.Queue(maxsize=200)
+            CLIENTS[q] = {"ip": self.client_address[0], "kind": device_kind(self.headers.get("User-Agent", "")),
+                          "since": time.time(), "local": is_local(self)}
+            broadcast()
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive"); self.end_headers()
             try:
@@ -295,10 +305,11 @@ class H(BaseHTTPRequestHandler):
                 while True:
                     try: msg = q.get(timeout=10)
                     except queue.Empty: msg = b": ping\n\n"
+                    if msg is None: self.close_connection = True; break   # kicked
                     self.wfile.write(msg); self.wfile.flush()
             except Exception: pass
             finally:
-                if q in CLIENTS: CLIENTS.remove(q)
+                CLIENTS.pop(q, None); broadcast()
             return
         m = re.fullmatch(r"/item/([\w-]+)/(.+)", p)
         if m:
@@ -368,6 +379,14 @@ class H(BaseHTTPRequestHandler):
                     S["cur"]["item"] = S["items"].index(cur) if cur in S["items"] else min(S["cur"]["item"], len(S["items"]) - 1)
                     if cur not in S["items"]: S["cur"]["page"] = 0
                 changed()
+            elif p == "/api/kick":   # new phone link; every phone has to scan again
+                if not is_local(self): return self.send(403, '{"error":"local only"}')
+                global TOKEN
+                TOKEN = secrets.token_urlsafe(9); open(TOKEN_F, "w").write(TOKEN)
+                for q, c in list(CLIENTS.items()):
+                    if not c["local"]:
+                        try: q.put_nowait(None)
+                        except Exception: pass
             elif p == "/api/music": music(d.get("action"), d.get("vol"))
             elif p == "/api/obs": obs_do(d)
             elif p == "/api/app":   # health ping from the Swift shell
@@ -378,6 +397,17 @@ class H(BaseHTTPRequestHandler):
             return self.send(500, json.dumps({"error": str(e)}))
         self.send(200, json.dumps({"result": r}))
 
+def lan_ip():
+    for iface in ("en0", "en1", "en2"):
+        ip = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True).stdout.strip()
+        if ip: return ip
+    return ""
+
+def device_kind(ua):
+    for k, name in (("iPad", "iPad"), ("iPhone", "iPhone"), ("Android", "Android"), ("Macintosh", "Mac"), ("Windows", "PC")):
+        if k in ua: return name
+    return "Browser"
+
 def health_loop():   # tell panels when the shell stops reporting
     last = None
     while True:
@@ -387,14 +417,6 @@ def health_loop():   # tell panels when the shell stops reporting
 
 if __name__ == "__main__":
     for f in (inbox_loop, music_loop, obs_loop, health_loop): threading.Thread(target=f, daemon=True).start()
-    ips = ["127.0.0.1"]
-    ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
-    if ts: ips.append(ts)
-    for ip in ips[1:]:
-        try:
-            srv = ThreadingHTTPServer((ip, PORT), H); srv.daemon_threads = True
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-        except OSError as e: print(f"skip {ip}: {e}")
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H); srv.daemon_threads = True
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), H); srv.daemon_threads = True
     print(f"Event Runner on http://127.0.0.1:{PORT}  show={SHOW}", flush=True)
     srv.serve_forever()
