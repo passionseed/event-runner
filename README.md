@@ -41,6 +41,18 @@ Canva: best is Share → Download → PDF. A Canva link works as a live laptop m
 - **Remotes:** any number of phones. In the panel, click **Phones** and scan the QR. Same Wi-Fi uses https (the Mac signs its own certificate, so Safari warns once: Show Details, then visit this website); Tailscale works too. The list shows who is connected; **Disconnect all phones** makes a new link. Two people pressing Next at the same moment count once.
 - **Cameras:** any phone can be a camera. Click **+ Phone camera**, scan, tap Start camera. The panel shows every camera live; **Full** puts it on the LED, **Corner** puts it over the slides, **Off** removes it. The phone shows a red ON LED tally when it is on air. Video goes phone to Mac over WebRTC on the local network (no cloud). Keep the camera phone plugged in with the page open; iOS stops the camera if the screen locks.
 
+## Recording and streaming with OBS
+
+With OBS open (websocket on, port 4455), click **Add slides and phone cameras to OBS** in the panel. It adds browser sources and scenes to the current scene collection, and running it again adds only what is missing:
+
+| OBS scene | Shows |
+|---|---|
+| ER Program | exactly what is on the LED (slides, camera, messages), straight from Event Runner, no screen capture |
+| ER Program + Cam 1 | the LED with Cam 1 in the corner |
+| ER Cam 1, ER Cam 2, … | one phone camera full frame |
+
+Each phone keeps its camera number (CAM 1, CAM 2) when it reconnects, so OBS sources keep pointing at the same phone. The pages are `http://127.0.0.1:8720/program` and `/obscam?slot=N` if you want to add them by hand. Sound: the program page is muted; record the room through your mic input and Mac audio as before.
+
 ## Controls
 
 - **Clicker** (PageDown/PageUp, most remotes): next/back from any app, any screen. In Laptop screen mode the key goes to the laptop app instead (Canva, a browser), so presenters still click through their own deck.

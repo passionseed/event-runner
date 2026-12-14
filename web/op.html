@@ -413,6 +413,9 @@ function render() {
   const ob = S.obs;
   $('obs').innerHTML = ob.ok ? `<span style="display:flex;align-items:center;gap:8px"><span class="mono" style="color:${ob.rec ? 'var(--pgm)' : 'var(--tx-2)'}">${ob.rec ? '● REC ' + esc(ob.tc) : 'Not recording'}</span>${ob.live ? '<span class="mono" style="color:var(--pgm)">LIVE</span>' : ''}<button id="rec" style="margin-left:auto">${ob.rec ? 'Stop' : 'Record'}</button></span>` : 'OBS is not running. Recording is optional.';
   if (ob.ok) $('rec').onclick = () => { if (!ob.rec || confirm('Stop the recording?')) post('/api/obs', {rec: ob.rec ? 'stop' : 'start'}); };
+  if (ob.ok && LOCAL && !(ob.scenes || []).includes('ER Program')) $('obs').insertAdjacentHTML('beforeend', `<button id="obssetup" style="margin-top:8px;width:100%">Add slides and phone cameras to OBS</button>`);
+  if ($('obssetup')) $('obssetup').onclick = () => { $('obssetup').disabled = true; $('obssetup').textContent = 'Adding…';
+    post('/api/obs', {setup: true}).then(r => { if (r.error) alert('OBS: ' + r.error); }); };
   $('scenes').innerHTML = ob.ok ? ob.scenes.map(s => `<button class="${s === ob.scene ? 'on' : ''}" data-scene="${esc(s)}">${esc(s)}</button>`).join('') : '';
   // status chips
   const a = S.app, c = [];
@@ -454,7 +457,7 @@ function renderCams() {
   $('camrow').innerHTML = cams.map(c => {
     const live = cs.id === c.id;
     return `<div class="cam ${live ? 'live' : ''}" data-cam="${esc(c.id)}"><div class="vid">${LOCAL && CAMS[c.id] ? '<video autoplay muted playsinline></video>' : '<span>' + (LOCAL ? 'Connecting…' : 'Live on the Mac') + '</span>'}</div>
-      <div class="nm"><b>${esc(c.name)}</b>${live ? `<i>${cs.layout === 'pip' ? 'CORNER' : 'ON LED'}</i>` : ''}</div>
+      <div class="nm"><span class="mono muted" style="font-size:11px">CAM ${c.slot || '?'}</span><b>${esc(c.name)}</b>${live ? `<i>${cs.layout === 'pip' ? 'CORNER' : 'ON LED'}</i>` : ''}</div>
       <div class="acts"><button data-act="full" class="${live && cs.layout === 'full' ? 'on' : ''}">Full</button><button data-act="pip" class="${live && cs.layout === 'pip' ? 'on' : ''}">Corner</button>${live ? '<button data-act="off">Off</button>' : ''}</div></div>`;
   }).join('') + (LOCAL ? `<div class="cam add"><div class="vid" id="addcam">+ Phone camera</div><div class="nm muted" style="font-weight:400;font-size:12px">${cams.length ? '' : 'Any phone, same Wi-Fi'}</div></div>` : '');
   document.querySelectorAll('#camrow [data-cam]').forEach(el => { const v = el.querySelector('video'); if (v) { v.srcObject = CAMS[el.dataset.cam]; v.play().catch(() => {}); } });

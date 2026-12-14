@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Camera for OBS</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain;display:block}</style></head>
+<body><video id="v" autoplay muted playsinline></video>
+<script src="/static/rtc.js"></script>
+<script>
+// One phone camera, full frame, for an OBS browser source: /obscam?slot=1
+const slot = +new URLSearchParams(location.search).get('slot') || 1;
+let S = null, CAMS = {};
+function show() {
+  const cam = S && (S.cams || []).find(c => c.slot === slot), st = cam && CAMS[cam.id], v = document.getElementById('v');
+  if (st && v.srcObject !== st) { v.srcObject = st; v.play().catch(() => {}); }
+  if (!st) v.srcObject = null;
+}
+new EventSource('/events').addEventListener('state', e => { S = JSON.parse(e.data); show(); });
+CAMS = ERViewer('obs', s => { CAMS = s; show(); });
+</script></body></html>

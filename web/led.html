@@ -37,7 +37,9 @@ video.layer{object-fit:contain;background:#000}
 <script>
 const $ = id => document.getElementById(id);
 const shell = new URLSearchParams(location.search).has('shell');
+const program = location.pathname === '/program';
 if (shell) $('share').textContent = '';
+if (program) { $('vid').muted = true; $('share').textContent = 'Laptop screen'; }
 let S = null, front = $('a'), back = $('b'), shownKey = '', webKey = '', vidKey = '', ovKey = '';
 const pageUrl = (it, n) => `/item/${it.id}/p${String(n + 1).padStart(3, '0')}.jpg`;
 const preload = [];
@@ -114,7 +116,7 @@ function showCam() {
     v.className = 'layer' + (cs.layout === 'pip' ? ' pip' : ''); v.style.display = 'block';
   } else { v.style.display = 'none'; if (!cs.id) v.srcObject = null; }
 }
-CAMS = ERViewer('led', s => { CAMS = s; showCam(); });
+CAMS = ERViewer(program ? 'obs' : 'led', s => { CAMS = s; showCam(); });
 function sendKey(key) {
   const f = $('web');
   try {

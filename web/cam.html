@@ -74,7 +74,7 @@ async function offerTo(viewer, where) {
   pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState) && pcs[viewer] === pc) delete pcs[viewer]; status(); };
   try {   // the LED gets full quality, panel previews get a light stream
     const sn = pc.getSenders()[0], p = sn.getParameters(); p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
-    if (where === 'led') p.encodings[0].maxBitrate = 4_000_000; else { p.encodings[0].maxBitrate = 500_000; p.encodings[0].scaleResolutionDownBy = 3; }
+    if (where === 'led' || where === 'obs') p.encodings[0].maxBitrate = 4_000_000; else { p.encodings[0].maxBitrate = 500_000; p.encodings[0].scaleResolutionDownBy = 3; }
     await sn.setParameters(p);
   } catch (e) {}
   await pc.setLocalDescription(await pc.createOffer());

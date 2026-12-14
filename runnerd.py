@@ -36,7 +36,7 @@ def blank_state():
     return {"show": SHOW, "items": [], "cur": {"item": -1, "page": 0}, "black": False, "mode": "show",
             "overlay": {"kind": "none", "text": "", "pos": "full"},
             "timer": {"dur": 300, "started": None, "acc": 0.0, "on_led": False},
-            "camshow": {"id": None, "layout": "full"}, "rev": 0}
+            "camshow": {"id": None, "layout": "full"}, "camslots": [], "rev": 0}
 try: S = {**blank_state(), **json.load(open(SHOW_F))}
 except Exception: S = blank_state()
 
@@ -48,7 +48,9 @@ def public():
         d = json.loads(json.dumps(S))
     d["app"] = {**APP, "alive": time.time() - APP["seen"] < 3}
     d["remotes"] = [{"kind": c["kind"], "ip": c["ip"].split(".")[-1], "since": c["since"]} for c in list(CLIENTS.values()) if not c["local"] and not c.get("cam")]
-    d["cams"] = [{"id": i, "name": r["name"], "since": r["since"]} for i, r in list(RTC.items()) if r["role"] == "cam"]
+    slots = S.get("camslots", [])
+    d["cams"] = sorted([{"id": i, "name": r["name"], "since": r["since"], "slot": slots.index(i) + 1 if i in slots else 0}
+                        for i, r in list(RTC.items()) if r["role"] == "cam"], key=lambda c: c["slot"] or 99)
     d["imports"] = IMPORTS[-8:]; d["music"] = music_status(); d["obs"] = OBS_STATE; d["now"] = time.time()
     return d
 
@@ -241,6 +243,35 @@ def obs_loop():
                          "scene": c.get_current_program_scene().scene_name, "scenes": scenes}
         except Exception: OBS_STATE = {"ok": False}
         time.sleep(2)
+def obs_setup():
+    """Add Event Runner sources and scenes to the current OBS scene collection. Safe to run again."""
+    c = obs_client()
+    have_in = {i["inputName"] for i in c.get_input_list().inputs}
+    have_sc = {x["sceneName"] for x in c.get_scene_list().scenes}
+    ncams = max(2, min(4, len(S.get("camslots", []))))
+    def src(name, path):
+        return name, path
+    sources = [src("ER Program", "/program")] + [src(f"ER Cam {n}", f"/obscam?slot={n}") for n in range(1, ncams + 1)]
+    scenes = [("ER Program", ["ER Program"]), ("ER Program + Cam 1", ["ER Program", "ER Cam 1"])] + \
+             [(f"ER Cam {n}", [f"ER Cam {n}"]) for n in range(1, ncams + 1)]
+    made = []
+    urls = dict(sources)
+    for scene, items in scenes:
+        if scene not in have_sc: c.create_scene(scene); have_sc.add(scene); made.append(scene)
+        present = {i["sourceName"] for i in c.get_scene_item_list(scene).scene_items}
+        for name in items:
+            if name in present: continue
+            if name not in have_in:
+                c.create_input(scene, name, "browser_source", {"url": f"http://127.0.0.1:{PORT}{urls[name]}", "width": 1920, "height": 1080,
+                               "fps": 30, "reroute_audio": False, "shutdown": False, "restart_when_active": False}, True)
+                have_in.add(name)
+            else: c.create_scene_item(scene, name, True)
+            if scene == "ER Program + Cam 1" and name == "ER Cam 1":   # corner picture, 24 px from the edges
+                iid = c.get_scene_item_id(scene, name).scene_item_id
+                c.set_scene_item_transform(scene, iid, {"positionX": 1920 - 24 - 448, "positionY": 1080 - 24 - 252,
+                                                        "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsWidth": 448, "boundsHeight": 252})
+    return {"scenes": [x[0] for x in scenes], "new": made}
+
 def obs_do(d):
     c = obs_client()
     if d.get("rec") == "start": c.start_record()
@@ -291,6 +322,8 @@ class H(BaseHTTPRequestHandler):
         ck = {} if is_local(self) else {"Set-Cookie": f"erk={TOKEN}; Path=/; Max-Age=86400; SameSite=Strict" + ("; Secure" if self.server.tls else "")}
         if p in ("/", "/op"): return self.send(200, open(f"{HERE}/web/op.html", "rb").read(), "text/html; charset=utf-8", ck)
         if p == "/cam": return self.send(200, open(f"{HERE}/web/cam.html", "rb").read(), "text/html; charset=utf-8", ck)
+        if p == "/program": return self.send(200, open(f"{HERE}/web/led.html", "rb").read(), "text/html; charset=utf-8")
+        if p == "/obscam": return self.send(200, open(f"{HERE}/web/obscam.html", "rb").read(), "text/html; charset=utf-8")
         if p == "/led": return self.send(200, open(f"{HERE}/web/led.html", "rb").read(), "text/html; charset=utf-8")
         if p == "/api/qr.svg":
             import segno, io
@@ -324,6 +357,9 @@ class H(BaseHTTPRequestHandler):
                     try: r["q"].put_nowait(json.dumps(msg))
                     except Exception: pass
             if role == "cam":
+                with LOCK:   # a phone keeps its slot (Cam 1, Cam 2…) across reconnects, so OBS sources stay put
+                    sl = S.setdefault("camslots", [])
+                    if pid not in sl: sl.append(pid); del sl[:-8]; save()
                 for vid, r in list(RTC.items()):
                     if r["role"] == "viewer": to(pid, {"type": "viewer", "from": vid, "where": r["where"]})
             else:
@@ -458,7 +494,11 @@ class H(BaseHTTPRequestHandler):
                     if cs["id"]: S["black"] = False
                 changed()
             elif p == "/api/music": music(d.get("action"), d.get("vol"))
-            elif p == "/api/obs": obs_do(d)
+            elif p == "/api/obs":
+                if d.get("setup"):
+                    if not is_local(self): return self.send(403, '{"error":"only on the Mac"}')
+                    return self.send(200, json.dumps({"result": obs_setup()}))
+                obs_do(d)
             elif p == "/api/app":   # health ping from the Swift shell
                 APP.update({k: d[k] for k in ("led", "ledName", "ax", "listen", "screen", "mirroring") if k in d}); APP["seen"] = time.time()
                 return self.send(200, json.dumps({"mode": S["mode"], "rev": S["rev"]}))
