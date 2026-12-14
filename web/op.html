@@ -122,7 +122,8 @@ details.pop .sheet{position:absolute;right:0;top:34px;z-index:20;background:var(
 .cam .nm i{font:700 10px var(--mono);font-style:normal;background:var(--pgm);color:var(--pgm-ink);padding:1px 5px;border-radius:3px}
 .cam .acts{display:flex;gap:6px}.cam .acts button{flex:1;padding:5px 6px;font-size:12px}
 .cam .acts button.on{background:var(--pgm);border-color:var(--pgm);color:var(--pgm-ink)}
-.cam.add{justify-content:flex-start}
+.addcam{flex:none;align-self:flex-start;border-style:dashed;color:var(--tx-2);background:transparent}
+.camrow:not(:has(.cam)){padding:0}
 .cam.add .vid{display:flex;align-items:center;justify-content:center;outline-style:dashed;color:var(--tx-2);cursor:pointer;background:transparent}
 .camsheet{position:fixed;z-index:40;inset:0;display:none;align-items:center;justify-content:center;background:oklch(0.1 0.01 70 / .6)}
 .camsheet.on{display:flex}
@@ -204,8 +205,9 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
   .stage{display:contents}
   .monitors{order:1;padding:12px 12px 0}
   .strip{order:2;padding:10px 12px}
-  .rundown{order:3}
-  .util{order:4;margin:12px}
+  .camrow{order:3;padding:0 12px 10px!important}
+  .rundown{order:4}
+  .util{order:5;margin:12px}
   .monitors{grid-template-columns:1fr}
   .side .mon,.side .pcap{display:none}
   .transport{position:fixed;left:0;right:0;bottom:0;z-index:10;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);
@@ -459,7 +461,7 @@ function renderCams() {
     return `<div class="cam ${live ? 'live' : ''}" data-cam="${esc(c.id)}"><div class="vid">${LOCAL && CAMS[c.id] ? '<video autoplay muted playsinline></video>' : '<span>' + (LOCAL ? 'Connecting…' : 'Live on the Mac') + '</span>'}</div>
       <div class="nm"><span class="mono muted" style="font-size:11px">CAM ${c.slot || '?'}</span><b>${esc(c.name)}</b>${live ? `<i>${cs.layout === 'pip' ? 'CORNER' : 'ON LED'}</i>` : ''}</div>
       <div class="acts"><button data-act="full" class="${live && cs.layout === 'full' ? 'on' : ''}">Full</button><button data-act="pip" class="${live && cs.layout === 'pip' ? 'on' : ''}">Corner</button>${live ? '<button data-act="off">Off</button>' : ''}</div></div>`;
-  }).join('') + (LOCAL ? `<div class="cam add"><div class="vid" id="addcam">+ Phone camera</div><div class="nm muted" style="font-weight:400;font-size:12px">${cams.length ? '' : 'Any phone, same Wi-Fi'}</div></div>` : '');
+  }).join('') + (LOCAL ? `<button class="addcam" id="addcam">+ Phone camera</button>` : '');
   document.querySelectorAll('#camrow [data-cam]').forEach(el => { const v = el.querySelector('video'); if (v) { v.srcObject = CAMS[el.dataset.cam]; v.play().catch(() => {}); } });
   const add = $('addcam'); if (add) add.onclick = openCamSheet;
 }
