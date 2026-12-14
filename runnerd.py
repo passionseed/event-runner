@@ -42,6 +42,34 @@ SOFFICE = shutil.which("soffice") or "/opt/homebrew/bin/soffice"
 LOCK = threading.RLock()
 CLIENTS = {}          # SSE queue -> {ip, kind, since, local}
 RTC = {}              # peer id -> {q, role, name, where, since, local}
+PAIRS = set()         # (cam id, viewer id) that have a live connection
+
+def rtc_to(peer, msg):
+    r = RTC.get(peer)
+    if r:
+        try: r["q"].put_nowait(json.dumps(msg))
+        except Exception: pass
+
+def wants(where, cam):
+    """Each phone encodes one stream per screen, so a camera only goes to screens that show it."""
+    cs = S.get("camshow") or {}
+    if where == "op": return True                                   # panel previews (light stream)
+    if where in ("led", "prog"): return cs.get("id") == cam          # LED and OBS program: only the live camera
+    if where.startswith("slot"):                                    # OBS "Phone cam N"
+        sl = S.get("camslots", [])
+        return cam in sl and str(sl.index(cam) + 1) == where[4:]
+    return False
+
+def rtc_reconcile():
+    cams = [i for i, r in list(RTC.items()) if r["role"] == "cam"]
+    views = [(i, r["where"]) for i, r in list(RTC.items()) if r["role"] == "viewer"]
+    for c in cams:
+        for v, w in views:
+            want, have = wants(w, c), (c, v) in PAIRS
+            if want and not have:
+                PAIRS.add((c, v)); rtc_to(c, {"type": "viewer", "from": v, "where": w})
+            elif have and not want:
+                PAIRS.discard((c, v)); rtc_to(c, {"type": "left", "from": v}); rtc_to(v, {"type": "left", "from": c})
 LAST_STEP = [0.0]     # two phones pressing Next together count once
 APP = {"seen": 0}     # health reported by the Swift shell
 IMPORTS = []          # [{name, status, error}]
@@ -366,22 +394,15 @@ class H(BaseHTTPRequestHandler):
             if old:
                 try: old["q"].put_nowait(None)
                 except Exception: pass
-            RTC[pid] = {"q": q, "role": role, "name": qs.get("name", ["Camera"])[0][:24], "where": qs.get("where", [""])[0][:8],
+            RTC[pid] = {"q": q, "role": role, "name": qs.get("name", ["Camera"])[0][:24], "where": qs.get("where", [""])[0][:12],
                         "since": time.time(), "local": is_local(self)}
-            def to(peer, msg):
-                r = RTC.get(peer)
-                if r:
-                    try: r["q"].put_nowait(json.dumps(msg))
-                    except Exception: pass
+            to = rtc_to
+            for pr in [x for x in PAIRS if pid in x]: PAIRS.discard(pr)   # a reconnect starts fresh
             if role == "cam":
                 with LOCK:   # a phone keeps its slot (Cam 1, Cam 2…) across reconnects, so OBS sources stay put
                     sl = S.setdefault("camslots", [])
                     if pid not in sl: sl.append(pid); del sl[:-8]; save()
-                for vid, r in list(RTC.items()):
-                    if r["role"] == "viewer": to(pid, {"type": "viewer", "from": vid, "where": r["where"]})
-            else:
-                for cid, r in list(RTC.items()):
-                    if r["role"] == "cam": to(cid, {"type": "viewer", "from": pid, "where": RTC[pid]["where"]})
+            rtc_reconcile()
             broadcast()
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
             try:
@@ -395,7 +416,8 @@ class H(BaseHTTPRequestHandler):
             finally:
                 if RTC.get(pid, {}).get("q") is q:
                     RTC.pop(pid, None)
-                    for other in list(RTC): to(other, {"type": "left", "from": pid})
+                    for pr in [x for x in PAIRS if pid in x]:
+                        PAIRS.discard(pr); to(pr[0] if pr[1] == pid else pr[1], {"type": "left", "from": pid})
                     broadcast()
             return
         if p == "/events":
@@ -510,6 +532,7 @@ class H(BaseHTTPRequestHandler):
                     if d.get("layout") in ("full", "pip"): cs["layout"] = d["layout"]
                     if cs["id"]: S["black"] = False
                 changed()
+                rtc_reconcile()
             elif p == "/api/music": music(d.get("action"), d.get("vol"))
             elif p == "/api/obs":
                 if d.get("setup"):

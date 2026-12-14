@@ -10,7 +10,7 @@ window.ERViewer = function (where, onChange) {
     if (streams[cam]) { delete streams[cam]; onChange(streams); }
   }
   function connect() {
-    const es = new EventSource(`/rtc?id=${encodeURIComponent(id)}&role=viewer&where=${where}`);
+    const es = new EventSource(`/rtc?id=${encodeURIComponent(id)}&role=viewer&where=${encodeURIComponent(where)}`);
     es.onmessage = async e => {
       const m = JSON.parse(e.data), from = m.from;
       try {

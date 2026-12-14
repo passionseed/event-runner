@@ -116,7 +116,7 @@ function showCam() {
     v.className = 'layer' + (cs.layout === 'pip' ? ' pip' : ''); v.style.display = 'block';
   } else { v.style.display = 'none'; if (!cs.id) v.srcObject = null; }
 }
-CAMS = ERViewer(program ? 'obs' : 'led', s => { CAMS = s; showCam(); });
+CAMS = ERViewer(program ? 'prog' : 'led', s => { CAMS = s; showCam(); });
 function sendKey(key) {
   const f = $('web');
   try {

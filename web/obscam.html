@@ -13,5 +13,5 @@ function show() {
   if (!st) v.srcObject = null;
 }
 new EventSource('/events').addEventListener('state', e => { S = JSON.parse(e.data); show(); });
-CAMS = ERViewer('obs', s => { CAMS = s; show(); });
+CAMS = ERViewer('slot' + slot, s => { CAMS = s; show(); });
 </script></body></html>
