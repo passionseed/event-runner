@@ -423,6 +423,7 @@ function render() {
   const a = S.app, c = [];
   const chip = (cls, text, title) => c.push(`<span class="chip ${cls}" title="${esc(title || '')}"><i></i>${esc(text)}</span>`);
   if (ob.ok && ob.rec) chip('rec', `REC ${ob.tc}`, 'OBS is recording');
+  if (ob.ok && ob.live) chip('rec', 'LIVE', 'OBS is streaming');
   if (!a.alive) chip('bad', 'App closed', 'Open Event Runner.app to drive the LED and the clicker');
   else {
     chip(a.led ? 'ok' : 'bad', a.led ? (a.ledName || 'LED') : 'No LED', a.led ? 'External display found' : 'Plug in the LED in extended mode. A preview window is shown instead.');
