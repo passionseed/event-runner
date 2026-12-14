@@ -36,6 +36,11 @@ Quit with ⌘Q (asks first: the LED goes dark).
 
 Canva: best is Share → Download → PDF. A Canva link works as a live laptop mirror.
 
+## Phones
+
+- **Remotes:** any number of phones. In the panel, click **Phones** and scan the QR. Same Wi-Fi uses https (the Mac signs its own certificate, so Safari warns once: Show Details, then visit this website); Tailscale works too. The list shows who is connected; **Disconnect all phones** makes a new link. Two people pressing Next at the same moment count once.
+- **Cameras:** any phone can be a camera. Click **+ Phone camera**, scan, tap Start camera. The panel shows every camera live; **Full** puts it on the LED, **Corner** puts it over the slides, **Off** removes it. The phone shows a red ON LED tally when it is on air. Video goes phone to Mac over WebRTC on the local network (no cloud). Keep the camera phone plugged in with the page open; iOS stops the camera if the screen locks.
+
 ## Controls
 
 - **Clicker** (PageDown/PageUp, most remotes): next/back from any app, any screen. In Laptop screen mode the key goes to the laptop app instead (Canva, a browser), so presenters still click through their own deck.

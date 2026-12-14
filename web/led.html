@@ -16,6 +16,8 @@ video.layer{object-fit:contain;background:#000}
 #ov.qr{display:flex;inset:0;background:#181d18;gap:6vw;text-align:left}
 #ov .qrbox{background:#fff;padding:2.4vh;border-radius:1.6vh;line-height:0}
 #ov .qrbox img{width:62vh;height:62vh;image-rendering:pixelated}
+#cam{z-index:4;object-fit:cover;background:#000;display:none}
+#cam.pip{inset:auto 2.5vw 3vh auto;width:30vw;height:auto;aspect-ratio:16/9;border-radius:1vh;box-shadow:0 1vh 4vh rgba(0,0,0,.5)}
 #timer{position:absolute;right:2vw;bottom:2vh;z-index:9;font:700 6vh ui-monospace,Menlo,monospace;color:#fff;background:rgba(0,0,0,.6);
   padding:.4vh 1.6vh;border-radius:1vh;display:none}
 #timer.warn{color:#ffd24a}#timer.over{color:#ff5a4f}
@@ -27,9 +29,11 @@ video.layer{object-fit:contain;background:#000}
 <video id="vid" class="layer" style="display:none" playsinline></video>
 <div id="share" class="layer">Laptop screen</div>
 <div id="empty" class="layer"></div>
+<video id="cam" class="layer" autoplay muted playsinline></video>
 <div id="black" class="layer"></div>
 <div id="ov" class="layer"></div>
 <div id="timer"></div>
+<script src="/static/rtc.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const shell = new URLSearchParams(location.search).has('shell');
@@ -70,6 +74,7 @@ function render() {
   $('share').style.display = S.mode === 'share' ? 'flex' : 'none';
   if (S.mode === 'share' && mode === 'video') $('vid').pause();
   $('black').classList.toggle('on', !!S.black);
+  showCam();
   // overlay
   const o = S.overlay || {kind: 'none'}; const k = JSON.stringify(o);
   if (k !== ovKey) {
@@ -101,6 +106,15 @@ function tick() {
   el.className = left < 0 ? 'over' : left <= 60 ? 'warn' : '';
 }
 setInterval(tick, 250);
+let CAMS = {};
+function showCam() {
+  const v = $('cam'), cs = (S && S.camshow) || {}, st = cs.id && CAMS[cs.id];
+  if (st && S.mode !== 'share') {
+    if (v.srcObject !== st) { v.srcObject = st; v.play().catch(() => {}); }
+    v.className = 'layer' + (cs.layout === 'pip' ? ' pip' : ''); v.style.display = 'block';
+  } else { v.style.display = 'none'; if (!cs.id) v.srcObject = null; }
+}
+CAMS = ERViewer('led', s => { CAMS = s; showCam(); });
 function sendKey(key) {
   const f = $('web');
   try {

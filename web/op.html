@@ -110,10 +110,28 @@ details.pop .sheet{position:absolute;right:0;top:34px;z-index:20;background:var(
 .transport .tog{min-width:104px;flex-direction:column;gap:3px;font-size:12px}
 .transport .tog svg{width:18px;height:18px}
 .transport .tog.on{background:var(--pgm);border-color:var(--pgm);color:var(--pgm-ink)}
+.stage>*{flex-shrink:0}
+.camrow{display:flex;gap:10px;overflow-x:auto;padding:4px 3px 2px}
+.cam{flex:none;width:150px;display:flex;flex-direction:column;gap:6px}
+.cam .vid{position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:#050505;outline:1px solid var(--line)}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.cam .vid span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--tx-3);font-size:12px}
+.cam.live .vid{outline:2px solid var(--pgm)}
+.cam .nm{display:flex;align-items:center;gap:6px;font-weight:600;min-width:0}
+.cam .nm b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.cam .nm i{font:700 10px var(--mono);font-style:normal;background:var(--pgm);color:var(--pgm-ink);padding:1px 5px;border-radius:3px}
+.cam .acts{display:flex;gap:6px}.cam .acts button{flex:1;padding:5px 6px;font-size:12px}
+.cam .acts button.on{background:var(--pgm);border-color:var(--pgm);color:var(--pgm-ink)}
+.cam.add{justify-content:flex-start}
+.cam.add .vid{display:flex;align-items:center;justify-content:center;outline-style:dashed;color:var(--tx-2);cursor:pointer;background:transparent}
+.camsheet{position:fixed;z-index:40;inset:0;display:none;align-items:center;justify-content:center;background:oklch(0.1 0.01 70 / .6)}
+.camsheet.on{display:flex}
+.camsheet>div{background:var(--raise);border:1px solid var(--line-2);border-radius:var(--r);padding:18px;width:320px}
+.camsheet img{width:100%;background:oklch(0.98 0.004 80);padding:8px;border-radius:6px;display:block;margin:10px 0}
 .strip{display:flex;gap:8px;overflow-x:auto;padding:4px 3px 6px;scrollbar-width:thin}
 .strip:empty{display:none}
 .strip button{padding:0;border:0;background:none;flex:none;display:flex;flex-direction:column;gap:4px;align-items:flex-start;color:var(--tx-3);font:11px var(--mono)}
-.strip img{width:132px;aspect-ratio:16/9;border-radius:4px;outline:1px solid var(--line);display:block;background:#050505}
+.strip img{width:108px;aspect-ratio:16/9;border-radius:4px;outline:1px solid var(--line);display:block;background:#050505}
 .strip button:hover img{outline-color:var(--line-2)}
 .strip button.c img{outline:2px solid var(--pgm)}.strip button.c{color:var(--pgm-ink)}
 .strip button.n img{outline:2px solid var(--pvw)}
@@ -204,6 +222,12 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
 }
 </style></head>
 <body>
+<div class="camsheet" id="camsheet"><div>
+ <div style="display:flex;justify-content:space-between;align-items:center"><b>Add a phone camera</b><button id="camclose">Done</button></div>
+ <div class="seg" id="camnet" style="margin-top:12px"><button data-net="cam_lan" class="on">Same Wi-Fi</button><button data-net="cam_tailnet">Tailscale</button></div>
+ <div id="camqr" class="muted" style="min-height:40px"></div>
+ <div class="muted" style="font-size:12px;line-height:1.5">Scan with the camera phone. Safari warns that the connection is not private once (this Mac signs its own certificate): tap Show Details, then visit this website. Keep the page open and the phone plugged in.</div>
+</div></div>
 <div id="conn">Reconnecting to Event Runner…</div>
 <div class="app">
  <header class="top">
@@ -251,6 +275,7 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
     <button class="tog" id="share" title="Show the laptop screen on the LED  S"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4" width="13" height="9" rx="1.2"/><path d="M1.5 15.5h17"/></svg>Laptop</button>
    </div>
    <div class="keys"><span><kbd>→</kbd> <kbd>Space</kbd> next</span><span><kbd>←</kbd> back</span><span><kbd>[</kbd> <kbd>]</kbd> item</span><span><kbd>B</kbd> black</span><span><kbd>S</kbd> laptop</span><span><kbd>T</kbd> timer</span><span>Clicker works from any app</span></div>
+   <div class="camrow" id="camrow"></div>
    <div class="strip" id="strip"></div>
    <footer class="util">
   <section>
@@ -288,6 +313,7 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
  </div>
 
 </div>
+<script src="/static/rtc.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let S = null, skew = 0, omode = 'full';
@@ -319,7 +345,7 @@ function upNext() {
   const n = S.items[S.cur.item + 1];
   return n ? {it: n, page: 0, text: `Next item: ${n.title}`, item: true} : {it: null, page: 0, text: 'End of the running order'};
 }
-let listKey = '', stripKey = '';
+let listKey = '', stripKey = '', LINKS = {}, net = 'lan';
 function render() {
   const it = S.items[S.cur.item];
   $('show').textContent = S.show === 'default' ? '' : S.show;
@@ -328,6 +354,13 @@ function render() {
   if (S.black) pgm.innerHTML = `<div class="card">${ICON.black}<b>Black</b><span>The LED is dark</span></div>`;
   else if (S.mode === 'share') pgm.innerHTML = `<div class="card">${ICON.laptop}<b>Laptop screen</b><span>The LED mirrors this Mac</span></div>`;
   else monitor(pgm, it, S.cur.page, 'ON LED');
+  const csh = S.camshow || {};
+  if (csh.id && S.mode !== 'share' && !S.black) {
+    const st = LOCAL && CAMS[csh.id], nm = ((S.cams || []).find(c => c.id === csh.id) || {}).name || 'Camera';
+    const box = csh.layout === 'pip' ? 'position:absolute;right:3%;bottom:4%;width:30%;aspect-ratio:16/9;border-radius:4px;overflow:hidden;background:#000' : 'position:absolute;inset:0;background:#000';
+    pgm.insertAdjacentHTML('beforeend', `<div style="${box}">${st ? '<video autoplay muted playsinline style="width:100%;height:100%;object-fit:cover"></video>' : `<div class="card"><b>${esc(nm)}</b><span>camera</span></div>`}</div>`);
+    const v = pgm.querySelector('video'); if (v) { v.srcObject = st; v.play().catch(() => {}); }
+  }
   const o = S.overlay || {kind: 'none'};
   if (o.kind !== 'none' && (o.text || '').trim()) {
     const lines = o.text.split('\n'), label = o.kind === 'qr' ? `QR · ${lines[1] || lines[0]}` : lines[0];
@@ -341,8 +374,9 @@ function render() {
   if (sk !== stripKey) {
     stripKey = sk;
     $('strip').innerHTML = sk ? Array.from({length: it.pages}, (_, i) => `<button data-page="${i}" class="${i < S.cur.page ? 'd' : i === S.cur.page ? 'c' : i === S.cur.page + 1 ? 'n' : ''}"><img loading="lazy" src="${thumb(it, i)}" alt="">${i + 1}</button>`).join('') : '';
-    const c = $('strip').querySelector('.c'); if (c) $('strip').scrollLeft = Math.max(0, c.offsetLeft - $('strip').clientWidth / 2 + 66);
+    const c = $('strip').querySelector('.c'); if (c) $('strip').scrollLeft = Math.max(0, c.offsetLeft - $('strip').clientWidth / 2 + 54);
   }
+  renderCams();
   // preview
   const nx = upNext(); monitor($('pvw'), nx.it, nx.page); $('pvwTag').textContent = nx.item ? 'NEXT ITEM' : 'NEXT';
   $('pvwT').innerHTML = `<span>${esc(nx.text)}</span>`;
@@ -410,6 +444,38 @@ function tick() {
   document.querySelectorAll('#presets button').forEach(b => b.classList.toggle('on', +b.dataset.m * 60 === t.dur));
 }
 setInterval(tick, 250);
+const LOCAL = ['127.0.0.1', 'localhost'].includes(location.hostname);
+let CAMS = {}, camKey = '';
+function renderCams() {
+  if (!S) return;
+  const cams = S.cams || [], cs = S.camshow || {};
+  const k = JSON.stringify([cams.map(c => [c.id, c.name]), cs, Object.keys(CAMS)]);
+  if (k === camKey) return; camKey = k;
+  $('camrow').innerHTML = cams.map(c => {
+    const live = cs.id === c.id;
+    return `<div class="cam ${live ? 'live' : ''}" data-cam="${esc(c.id)}"><div class="vid">${LOCAL && CAMS[c.id] ? '<video autoplay muted playsinline></video>' : '<span>' + (LOCAL ? 'Connecting…' : 'Live on the Mac') + '</span>'}</div>
+      <div class="nm"><b>${esc(c.name)}</b>${live ? `<i>${cs.layout === 'pip' ? 'CORNER' : 'ON LED'}</i>` : ''}</div>
+      <div class="acts"><button data-act="full" class="${live && cs.layout === 'full' ? 'on' : ''}">Full</button><button data-act="pip" class="${live && cs.layout === 'pip' ? 'on' : ''}">Corner</button>${live ? '<button data-act="off">Off</button>' : ''}</div></div>`;
+  }).join('') + (LOCAL ? `<div class="cam add"><div class="vid" id="addcam">+ Phone camera</div><div class="nm muted" style="font-weight:400;font-size:12px">${cams.length ? '' : 'Any phone, same Wi-Fi'}</div></div>` : '');
+  document.querySelectorAll('#camrow [data-cam]').forEach(el => { const v = el.querySelector('video'); if (v) { v.srcObject = CAMS[el.dataset.cam]; v.play().catch(() => {}); } });
+  const add = $('addcam'); if (add) add.onclick = openCamSheet;
+}
+$('camrow').onclick = e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const id = b.closest('[data-cam]').dataset.cam, a = b.dataset.act;
+  post('/api/cam', a === 'off' ? {id: null} : {id, layout: a});
+};
+let camNet = 'cam_lan';
+function showCamQR() {
+  const u = LINKS[camNet];
+  $('camqr').innerHTML = u ? `<img src="/api/qr.svg?u=${encodeURIComponent(u)}" alt="Camera QR code">` : `<p>${camNet === 'cam_lan' ? 'This Mac is not on Wi-Fi.' : 'Tailscale is not running.'}</p>`;
+  document.querySelectorAll('#camnet button').forEach(b => b.classList.toggle('on', b.dataset.net === camNet));
+}
+function openCamSheet() { $('camsheet').classList.add('on'); fetch('/api/link').then(r => r.json()).then(d => { LINKS = d; if (!d.cam_lan && d.cam_tailnet) camNet = 'cam_tailnet'; showCamQR(); }); }
+$('camnet').onclick = e => { if (e.target.dataset.net) { camNet = e.target.dataset.net; showCamQR(); } };
+$('camclose').onclick = () => $('camsheet').classList.remove('on');
+$('camsheet').onclick = e => { if (e.target.id === 'camsheet') $('camsheet').classList.remove('on'); };
+if (LOCAL && window.ERViewer) CAMS = ERViewer('op', s => { CAMS = s; camKey = ''; renderCams(); render(); });
 
 // actions
 $('strip').onclick = e => { const b = e.target.closest('[data-page]'); if (b) post('/api/go', {page: +b.dataset.page}); };
@@ -472,7 +538,7 @@ function connect() {
   };
 }
 connect();
-let LINKS = {}, net = 'lan';
+net = 'lan';
 function showQR() {
   const u = LINKS[net];
   $('phoneqr').innerHTML = u ? `<img src="/api/qr.svg?u=${encodeURIComponent(u)}" alt="Phone remote QR code">`

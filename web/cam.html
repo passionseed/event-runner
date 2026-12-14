@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1b1a18">
+<title>Event Runner camera</title>
+<style>
+:root{--bg:oklch(0.165 0.005 70);--panel:oklch(0.198 0.006 70);--raise:oklch(0.245 0.007 70);--line:oklch(0.29 0.007 70);--line-2:oklch(0.36 0.008 70);
+  --tx:oklch(0.95 0.006 80);--tx-2:oklch(0.76 0.008 80);--tx-3:oklch(0.6 0.008 80);--pgm:oklch(0.63 0.205 27);--pgm-ink:oklch(0.98 0.01 27);--pvw:oklch(0.76 0.16 150);
+  --ui:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--mono:"SF Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#050505;color:var(--tx);font:15px/1.4 var(--ui);-webkit-user-select:none;user-select:none;overflow:hidden}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#050505}
+.frame{position:fixed;inset:0;border:0 solid var(--pgm);pointer-events:none;transition:border-width .2s}
+body.live .frame{border-width:10px}
+.bar{position:fixed;left:0;right:0;display:flex;align-items:center;gap:10px;padding:12px 14px;background:oklch(0.165 0.005 70 / .82);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.top{top:0;padding-top:calc(12px + env(safe-area-inset-top))}
+.bottom{bottom:0;padding-bottom:calc(12px + env(safe-area-inset-bottom));flex-wrap:wrap}
+.tally{font:700 13px var(--mono);letter-spacing:.06em;padding:5px 9px;border-radius:5px;background:var(--raise);color:var(--tx-2)}
+body.live .tally{background:var(--pgm);color:var(--pgm-ink)}
+body.pip .tally{background:var(--pgm);color:var(--pgm-ink)}
+input,select,button{font:inherit;color:var(--tx);background:var(--raise);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+input{flex:1;min-width:0}
+select{flex:1;min-width:0;-webkit-appearance:none;appearance:none}
+button{font-weight:600}
+button.go{background:oklch(0.93 0.008 80);color:oklch(0.18 0.01 70);border-color:transparent;flex:1;padding:14px}
+.st{font-size:13px;color:var(--tx-3);margin-left:auto;white-space:nowrap}
+.st.ok{color:var(--pvw)}
+.start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:28px;text-align:center;background:var(--bg)}
+.start h1{font-size:22px;margin:0;font-weight:650}
+.start p{margin:0;color:var(--tx-2);max-width:32ch}
+.start .row{display:flex;gap:10px;width:100%;max-width:360px}
+.err{color:var(--pgm)}
+</style></head>
+<body>
+<video id="v" autoplay muted playsinline></video>
+<div class="frame"></div>
+<div class="bar top"><span class="tally" id="tally">STANDBY</span><input id="name" maxlength="24" aria-label="Camera name"><span class="st" id="st">Connecting…</span></div>
+<div class="bar bottom"><select id="dev" aria-label="Lens"></select><button id="flip">Flip</button></div>
+<div class="start" id="start">
+ <h1>Use this phone as a camera</h1>
+ <p>The picture goes to Event Runner on the Mac. Keep this page open and the screen on.</p>
+ <div class="row"><button class="go" id="go">Start camera</button></div>
+ <p class="err" id="err"></p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const id = localStorage.getItem('er-cam-id') || (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2));
+localStorage.setItem('er-cam-id', id);
+$('name').value = localStorage.getItem('er-cam-name') || '';
+const cfg = {iceServers: [{urls: 'stun:stun.l.google.com:19302'}]};
+let stream = null, facing = 'environment', es = null;
+const pcs = {};
+const send = (to, data) => fetch('/api/rtc', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({to, from: id, data})}).catch(() => {});
+
+async function openCamera(deviceId) {
+  const video = {width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 30}};
+  if (deviceId) video.deviceId = {exact: deviceId}; else video.facingMode = facing;
+  const s = await navigator.mediaDevices.getUserMedia({video, audio: false});
+  const track = s.getVideoTracks()[0];
+  if (stream) {
+    for (const pc of Object.values(pcs)) for (const sn of pc.getSenders()) if (sn.track && sn.track.kind === 'video') await sn.replaceTrack(track);
+    stream.getTracks().forEach(t => t.stop());
+  }
+  stream = s; $('v').srcObject = s;
+  const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const cur = track.getSettings().deviceId;
+  $('dev').innerHTML = ds.map((d, i) => `<option value="${d.deviceId}" ${d.deviceId === cur ? 'selected' : ''}>${(d.label || 'Camera ' + (i + 1)).replace(/</g, '')}</option>`).join('');
+}
+async function offerTo(viewer, where) {
+  if (pcs[viewer]) { try { pcs[viewer].close(); } catch (e) {} }
+  const pc = new RTCPeerConnection(cfg); pcs[viewer] = pc;
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  pc.onicecandidate = e => { if (e.candidate) send(viewer, {type: 'ice', c: e.candidate}); };
+  pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState) && pcs[viewer] === pc) delete pcs[viewer]; status(); };
+  try {   // the LED gets full quality, panel previews get a light stream
+    const sn = pc.getSenders()[0], p = sn.getParameters(); p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
+    if (where === 'led') p.encodings[0].maxBitrate = 4_000_000; else { p.encodings[0].maxBitrate = 500_000; p.encodings[0].scaleResolutionDownBy = 3; }
+    await sn.setParameters(p);
+  } catch (e) {}
+  await pc.setLocalDescription(await pc.createOffer());
+  send(viewer, {type: 'offer', sdp: pc.localDescription});
+}
+function status() {
+  const n = Object.values(pcs).filter(pc => pc.connectionState === 'connected').length;
+  $('st').textContent = n ? `Sending to ${n} screen${n > 1 ? 's' : ''}` : 'Waiting for the Mac…'; $('st').className = 'st' + (n ? ' ok' : '');
+}
+function signal() {
+  const name = $('name').value.trim() || 'Phone camera';
+  es = new EventSource(`/rtc?id=${encodeURIComponent(id)}&role=cam&name=${encodeURIComponent(name)}`);
+  es.onmessage = async e => {
+    const m = JSON.parse(e.data);
+    try {
+      if (m.type === 'viewer') await offerTo(m.from, m.where);
+      else if (m.type === 'answer' && pcs[m.from]) await pcs[m.from].setRemoteDescription(m.sdp);
+      else if (m.type === 'ice' && pcs[m.from]) await pcs[m.from].addIceCandidate(m.c);
+      else if (m.type === 'left' && pcs[m.from]) { pcs[m.from].close(); delete pcs[m.from]; }
+    } catch (err) { console.log(err); }
+    status();
+  };
+  es.onerror = () => { $('st').textContent = 'Reconnecting…'; $('st').className = 'st'; };
+}
+// tally from the show state
+const st = new EventSource('/events?as=cam');
+st.addEventListener('state', e => {
+  const S = JSON.parse(e.data), on = S.camshow && S.camshow.id === id;
+  document.body.classList.toggle('live', on && S.camshow.layout === 'full');
+  document.body.classList.toggle('pip', on && S.camshow.layout === 'pip');
+  $('tally').textContent = on ? (S.camshow.layout === 'pip' ? 'ON LED · CORNER' : 'ON LED') : 'STANDBY';
+});
+let lock = null;
+async function keepAwake() { try { lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+$('go').onclick = async () => {
+  try {
+    await openCamera(); $('start').remove(); keepAwake(); signal();
+  } catch (e) {
+    $('err').textContent = window.isSecureContext ? 'Camera blocked. Allow camera access for this site in Settings, then reload.' : 'The camera needs the https link. Scan the camera QR code on the Mac again.';
+  }
+};
+$('dev').onchange = () => openCamera($('dev').value).catch(() => {});
+$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; openCamera().catch(() => {}); };
+$('name').onchange = () => { localStorage.setItem('er-cam-name', $('name').value.trim()); if (es) { es.close(); signal(); } };
+</script>
+</body></html>

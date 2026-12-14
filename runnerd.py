@@ -13,6 +13,7 @@ HOME = os.path.expanduser("~/EventRunner")
 INBOX, MUSIC = f"{HOME}/Inbox", f"{HOME}/music"
 CFG = os.path.expanduser("~/.config/event-runner")
 PORT = int(os.environ.get("RUNNER_PORT", "8720"))
+TLS_PORT = PORT + 1
 os.makedirs(CFG, exist_ok=True); os.makedirs(f"{INBOX}/done", exist_ok=True); os.makedirs(MUSIC, exist_ok=True)
 TOKEN_F = f"{CFG}/token"
 if not os.path.exists(TOKEN_F): open(TOKEN_F, "w").write(secrets.token_urlsafe(9))
@@ -26,6 +27,7 @@ SOFFICE = shutil.which("soffice") or "/opt/homebrew/bin/soffice"
 
 LOCK = threading.RLock()
 CLIENTS = {}          # SSE queue -> {ip, kind, since, local}
+RTC = {}              # peer id -> {q, role, name, where, since, local}
 LAST_STEP = [0.0]     # two phones pressing Next together count once
 APP = {"seen": 0}     # health reported by the Swift shell
 IMPORTS = []          # [{name, status, error}]
@@ -33,7 +35,8 @@ IMPORTS = []          # [{name, status, error}]
 def blank_state():
     return {"show": SHOW, "items": [], "cur": {"item": -1, "page": 0}, "black": False, "mode": "show",
             "overlay": {"kind": "none", "text": "", "pos": "full"},
-            "timer": {"dur": 300, "started": None, "acc": 0.0, "on_led": False}, "rev": 0}
+            "timer": {"dur": 300, "started": None, "acc": 0.0, "on_led": False},
+            "camshow": {"id": None, "layout": "full"}, "rev": 0}
 try: S = {**blank_state(), **json.load(open(SHOW_F))}
 except Exception: S = blank_state()
 
@@ -44,7 +47,8 @@ def public():
     with LOCK:
         d = json.loads(json.dumps(S))
     d["app"] = {**APP, "alive": time.time() - APP["seen"] < 3}
-    d["remotes"] = [{"kind": c["kind"], "ip": c["ip"].split(".")[-1], "since": c["since"]} for c in list(CLIENTS.values()) if not c["local"]]
+    d["remotes"] = [{"kind": c["kind"], "ip": c["ip"].split(".")[-1], "since": c["since"]} for c in list(CLIENTS.values()) if not c["local"] and not c.get("cam")]
+    d["cams"] = [{"id": i, "name": r["name"], "since": r["since"]} for i, r in list(RTC.items()) if r["role"] == "cam"]
     d["imports"] = IMPORTS[-8:]; d["music"] = music_status(); d["obs"] = OBS_STATE; d["now"] = time.time()
     return d
 
@@ -254,8 +258,14 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def authed(self):
         if is_local(self): return True
+        return secrets.compare_digest(self.token_given(), TOKEN)
+    def token_given(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        return q.get("k", [""])[0] == TOKEN or f"erk={TOKEN}" in (self.headers.get("Cookie") or "")
+        if q.get("k"): return q["k"][0]
+        m = re.search(r"(?:^|;\s*)erk=([^;]+)", self.headers.get("Cookie") or "")
+        return m.group(1) if m else ""
+    def revoked(self):   # a phone stream ends as soon as the token it used is replaced
+        return not is_local(self) and not secrets.compare_digest(self.token_given(), TOKEN)
     def send(self, code, body, ctype="application/json", extra=None):
         if isinstance(body, str): body = body.encode()
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
@@ -278,8 +288,9 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path); p = u.path
         if p == "/api/ping": return self.send(200, '{"ok":true}')
         if not self.authed(): return self.send(403, "forbidden", "text/plain")
-        ck = {} if is_local(self) else {"Set-Cookie": f"erk={TOKEN}; Path=/; Max-Age=86400; SameSite=Strict"}
+        ck = {} if is_local(self) else {"Set-Cookie": f"erk={TOKEN}; Path=/; Max-Age=86400; SameSite=Strict" + ("; Secure" if self.server.tls else "")}
         if p in ("/", "/op"): return self.send(200, open(f"{HERE}/web/op.html", "rb").read(), "text/html; charset=utf-8", ck)
+        if p == "/cam": return self.send(200, open(f"{HERE}/web/cam.html", "rb").read(), "text/html; charset=utf-8", ck)
         if p == "/led": return self.send(200, open(f"{HERE}/web/led.html", "rb").read(), "text/html; charset=utf-8")
         if p == "/api/qr.svg":
             import segno, io
@@ -292,20 +303,62 @@ class H(BaseHTTPRequestHandler):
             ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
             lan = lan_ip()
             return self.send(200, json.dumps({"tailnet": f"http://{ts}:{PORT}/?k={TOKEN}" if ts else "",
-                                              "lan": f"http://{lan}:{PORT}/?k={TOKEN}" if lan else ""}))
+                                              "lan": f"https://{lan}:{TLS_PORT}/?k={TOKEN}" if lan else "",
+                                              "cam_lan": f"https://{lan}:{TLS_PORT}/cam?k={TOKEN}" if lan else "",
+                                              "cam_tailnet": f"https://{ts}:{TLS_PORT}/cam?k={TOKEN}" if ts else ""}))
+        if p == "/rtc":   # WebRTC signaling: one stream per phone camera or viewer
+            qs = urllib.parse.parse_qs(u.query)
+            pid = qs.get("id", [""])[0][:64]; role = qs.get("role", ["viewer"])[0]
+            if not pid or role not in ("cam", "viewer"): return self.send(400, "bad peer", "text/plain")
+            if role == "viewer" and not is_local(self): return self.send(403, "viewers run on the Mac", "text/plain")
+            q = queue.Queue(maxsize=500)
+            old = RTC.get(pid)
+            if old:
+                try: old["q"].put_nowait(None)
+                except Exception: pass
+            RTC[pid] = {"q": q, "role": role, "name": qs.get("name", ["Camera"])[0][:24], "where": qs.get("where", [""])[0][:8],
+                        "since": time.time(), "local": is_local(self)}
+            def to(peer, msg):
+                r = RTC.get(peer)
+                if r:
+                    try: r["q"].put_nowait(json.dumps(msg))
+                    except Exception: pass
+            if role == "cam":
+                for vid, r in list(RTC.items()):
+                    if r["role"] == "viewer": to(pid, {"type": "viewer", "from": vid, "where": r["where"]})
+            else:
+                for cid, r in list(RTC.items()):
+                    if r["role"] == "cam": to(cid, {"type": "viewer", "from": pid, "where": RTC[pid]["where"]})
+            broadcast()
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
+            try:
+                self.wfile.write(b": hi\n\n"); self.wfile.flush()
+                while True:
+                    try: msg = q.get(timeout=3)
+                    except queue.Empty: msg = ""
+                    if msg is None or self.revoked(): self.close_connection = True; break
+                    self.wfile.write(f"data: {msg}\n\n".encode() if msg else b": ping\n\n"); self.wfile.flush()
+            except Exception: pass
+            finally:
+                if RTC.get(pid, {}).get("q") is q:
+                    RTC.pop(pid, None)
+                    for other in list(RTC): to(other, {"type": "left", "from": pid})
+                    broadcast()
+            return
         if p == "/events":
             q = queue.Queue(maxsize=200)
             CLIENTS[q] = {"ip": self.client_address[0], "kind": device_kind(self.headers.get("User-Agent", "")),
-                          "since": time.time(), "local": is_local(self)}
+                          "since": time.time(), "local": is_local(self),
+                          "cam": urllib.parse.parse_qs(u.query).get("as", [""])[0] == "cam"}
             broadcast()
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive"); self.end_headers()
             try:
                 self.wfile.write(f"event: state\ndata: {json.dumps(public(), ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
                 while True:
-                    try: msg = q.get(timeout=10)
+                    try: msg = q.get(timeout=3)
                     except queue.Empty: msg = b": ping\n\n"
-                    if msg is None: self.close_connection = True; break   # kicked
+                    if msg is None or self.revoked(): self.close_connection = True; break   # kicked
                     self.wfile.write(msg); self.wfile.flush()
             except Exception: pass
             finally:
@@ -359,6 +412,8 @@ class H(BaseHTTPRequestHandler):
                     if "dur" in d: t["dur"] = max(10, int(d["dur"]))
                     if "on_led" in d: t["on_led"] = bool(d["on_led"])
                 changed()
+            elif p in ("/api/import", "/api/app") and not is_local(self):
+                return self.send(403, '{"error":"only on the Mac"}')
             elif p == "/api/import":
                 for src in d.get("paths", []): threading.Thread(target=import_path, args=(src, d.get("title")), daemon=True).start()
             elif p == "/api/reorder":
@@ -383,10 +438,25 @@ class H(BaseHTTPRequestHandler):
                 if not is_local(self): return self.send(403, '{"error":"local only"}')
                 global TOKEN
                 TOKEN = secrets.token_urlsafe(9); open(TOKEN_F, "w").write(TOKEN)
-                for q, c in list(CLIENTS.items()):
+                for q, c in list(CLIENTS.items()) + [(r["q"], r) for r in list(RTC.values())]:
                     if not c["local"]:
-                        try: q.put_nowait(None)
-                        except Exception: pass
+                        while True:
+                            try: q.get_nowait()
+                            except queue.Empty: break
+                        q.put_nowait(None)
+            elif p == "/api/rtc":
+                r = RTC.get(str(d.get("to", "")))
+                if not r or str(d.get("from", "")) not in RTC: return self.send(404, '{"error":"no such peer"}')
+                msg = {**(d.get("data") or {}), "from": d["from"]}
+                try: r["q"].put_nowait(json.dumps(msg))
+                except Exception: pass
+            elif p == "/api/cam":
+                with LOCK:
+                    cs = S.setdefault("camshow", {"id": None, "layout": "full"})
+                    if "id" in d: cs["id"] = d["id"] or None
+                    if d.get("layout") in ("full", "pip"): cs["layout"] = d["layout"]
+                    if cs["id"]: S["black"] = False
+                changed()
             elif p == "/api/music": music(d.get("action"), d.get("vol"))
             elif p == "/api/obs": obs_do(d)
             elif p == "/api/app":   # health ping from the Swift shell
@@ -396,6 +466,19 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:
             return self.send(500, json.dumps({"error": str(e)}))
         self.send(200, json.dumps({"result": r}))
+
+def tls_cert(ips):
+    """Self-signed cert for this Mac's current addresses (phones accept it once). Remade when the addresses change."""
+    d = f"{CFG}/tls"; os.makedirs(d, exist_ok=True)
+    want = ",".join(sorted(i for i in ips if i)); crt, key = f"{d}/cert.pem", f"{d}/key.pem"
+    have = open(f"{d}/ips").read() if os.path.exists(f"{d}/ips") else None
+    if have != want or not os.path.exists(crt):
+        host = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True).stdout.strip() or "eventrunner"
+        san = ",".join([f"IP:{i}" for i in want.split(",") if i] + ["IP:127.0.0.1", f"DNS:{host}.local"])
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825", "-subj", "/CN=Event Runner",
+                        "-addext", f"subjectAltName={san}", "-keyout", key, "-out", crt], check=True, capture_output=True)
+        os.chmod(key, 0o600); open(f"{d}/ips", "w").write(want)
+    return crt, key
 
 def lan_ip():
     for iface in ("en0", "en1", "en2"):
@@ -417,6 +500,18 @@ def health_loop():   # tell panels when the shell stops reporting
 
 if __name__ == "__main__":
     for f in (inbox_loop, music_loop, obs_loop, health_loop): threading.Thread(target=f, daemon=True).start()
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), H); srv.daemon_threads = True
+    ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
+    def start(addr, port, tls=False, block=False):
+        try:
+            srv = ThreadingHTTPServer((addr, port), H); srv.daemon_threads = True; srv.tls = tls
+            if tls:
+                import ssl
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(*tls_cert([lan_ip(), ts]))
+                srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+            if block: return srv.serve_forever()
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        except OSError as e: print(f"skip {addr}:{port}: {e}", flush=True)
+    if ts: start(ts, PORT)                  # Tailscale is already encrypted
+    start("0.0.0.0", TLS_PORT, tls=True)    # same Wi-Fi: phones and cameras over https
     print(f"Event Runner on http://127.0.0.1:{PORT}  show={SHOW}", flush=True)
-    srv.serve_forever()
+    start("127.0.0.1", PORT, block=True)
