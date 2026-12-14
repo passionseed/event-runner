@@ -9,6 +9,7 @@ import WebKit
 import ScreenCaptureKit
 import IOKit.pwr_mgt
 import ApplicationServices
+import AVFoundation
 
 let PORT = 8720
 let BASE = "http://127.0.0.1:\(PORT)"
@@ -116,22 +117,24 @@ func startTap() -> Bool {
 
 // ---------- app ----------
 final class LEDView: NSView {
-    let web: WKWebView; let mirror: Mirror; let mirrorView = NSView()
-    init(web: WKWebView, mirror: Mirror) {
-        self.web = web; self.mirror = mirror; super.init(frame: .zero)
+    let web: WKWebView; let mirror: Mirror; let mirrorView = NSView(); let cam: NativeCam; let camHost = NSView()
+    init(web: WKWebView, mirror: Mirror, cam: NativeCam) {
+        self.web = web; self.mirror = mirror; self.cam = cam; super.init(frame: .zero)
         wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor
         web.autoresizingMask = [.width, .height]; addSubview(web)
+        camHost.wantsLayer = true; camHost.autoresizingMask = [.width, .height]; camHost.layer?.addSublayer(cam.box); addSubview(camHost)
         mirrorView.wantsLayer = true; mirrorView.layer = mirror.layer; mirrorView.autoresizingMask = [.width, .height]
         mirrorView.isHidden = true; addSubview(mirrorView)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func layout() { super.layout(); web.frame = bounds; mirrorView.frame = bounds }
+    override func layout() { super.layout(); web.frame = bounds; mirrorView.frame = bounds; camHost.frame = bounds; cam.layoutIn(camHost.bounds) }
 }
 
 final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var led: NSWindow!, op: NSWindow!
     var ledWeb: WKWebView!, opWeb: WKWebView!, ledView: LEDView!
     let mirror = Mirror()
+    let cam = NativeCam()
     var daemon: Process?
     var daemonUp = false, tapOK = false
     var sleepID: IOPMAssertionID = 0
@@ -155,7 +158,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Event Runner show" as CFString, &sleepID)
         ensureDaemon()
 
-        ledWeb = webView(); ledView = LEDView(web: ledWeb, mirror: mirror)
+        ledWeb = webView(); ledView = LEDView(web: ledWeb, mirror: mirror, cam: cam)
         led = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 540), styleMask: [.borderless], backing: .buffered, defer: false)
         led.contentView = ledView; led.backgroundColor = .black; led.isReleasedWhenClosed = false
         placeLED()
@@ -229,7 +232,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         if !tapOK { tapOK = startTap() }
         let s = ledScreen()
         post("/api/app", ["led": s != nil, "ledName": s?.localizedName ?? "", "ax": AXIsProcessTrusted(), "listen": tapOK,
-                          "screen": CGPreflightScreenCaptureAccess(), "mirroring": mirror.running]) { j in
+                          "screen": CGPreflightScreenCaptureAccess(), "mirroring": mirror.running,
+                          "devices": NativeCam.devices().map { ["id": $0.uniqueID, "name": $0.localizedName, "kind": NativeCam.kind($0)] },
+                          "camstatus": cam.status, "centerStage": AVCaptureDevice.isCenterStageEnabled]) { j in
+            if let n = j?["native"] as? [String: Any] { self.applyCamera(n) }
             guard let mode = j?["mode"] as? String else { return }
             if mode != showMode { log("mode \(mode)") }
             showMode = mode
@@ -237,6 +243,14 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             else { self.ledView.mirrorView.isHidden = true; self.mirror.stop() }
         }
         if led.isVisible == false || (s != nil && led.frame != s!.frame) { placeLED() }
+    }
+
+    func applyCamera(_ n: [String: Any]) {
+        cam.use(n["id"] as? String)
+        cam.layout = (n["layout"] as? String) ?? "off"
+        cam.zoom = CGFloat((n["zoom"] as? Double) ?? 1); cam.cx = CGFloat((n["cx"] as? Double) ?? 0.5); cam.cy = CGFloat((n["cy"] as? Double) ?? 0.5)
+        if let cs = n["centerStage"] as? Bool { cam.setCenterStage(cs) }
+        cam.layoutIn(ledView.camHost.bounds)
     }
 
     func buildMenu() {

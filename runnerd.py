@@ -72,13 +72,15 @@ def rtc_reconcile():
                 PAIRS.discard((c, v)); rtc_to(c, {"type": "left", "from": v}); rtc_to(v, {"type": "left", "from": c})
 LAST_STEP = [0.0]     # two phones pressing Next together count once
 APP = {"seen": 0}     # health reported by the Swift shell
+CAMPREVIEW = [b"", 0.0]   # latest native camera JPEG from the Swift shell, and when
 IMPORTS = []          # [{name, status, error}]
 
 def blank_state():
     return {"show": SHOW, "items": [], "cur": {"item": -1, "page": 0}, "black": False, "mode": "show",
             "overlay": {"kind": "none", "text": "", "pos": "full"},
             "timer": {"dur": 300, "started": None, "acc": 0.0, "on_led": False},
-            "camshow": {"id": None, "layout": "full"}, "camslots": [], "rev": 0}
+            "camshow": {"id": None, "layout": "full"}, "camslots": [],
+            "native": {"id": None, "layout": "off", "zoom": 1.0, "cx": 0.5, "cy": 0.5, "centerStage": False}, "rev": 0}
 try: S = {**blank_state(), **json.load(open(SHOW_F))}
 except Exception: S = blank_state()
 
@@ -295,7 +297,8 @@ def obs_setup():
         return name, path
     # scenes and sources share one namespace in OBS, so sources get their own names
     sources = [src("Event Runner program", "/program")] + [src(f"Phone cam {n}", f"/obscam?slot={n}") for n in range(1, ncams + 1)]
-    scenes = [("ER Program", ["Event Runner program"]), ("ER Program + Cam 1", ["Event Runner program", "Phone cam 1"])] + \
+    scenes = [("ER Program", ["Event Runner program"]), ("ER Camera", ["ER Camera"]), ("ER Program + Camera", ["Event Runner program", "ER Camera"]),
+              ("ER Program + Cam 1", ["Event Runner program", "Phone cam 1"])] + \
              [(f"ER Cam {n}", [f"Phone cam {n}"]) for n in range(1, ncams + 1)]
     made = []
     urls = dict(sources)
@@ -304,16 +307,28 @@ def obs_setup():
         present = {i["sourceName"] for i in c.get_scene_item_list(scene).scene_items}
         for name in items:
             if name in present: continue
-            if name not in have_in:
+            if name not in have_in and name == "ER Camera":
+                c.create_input(scene, name, "macos-avcapture", {"device": (S.get("native") or {}).get("id") or "", "use_preset": True,
+                               "preset": "AVCaptureSessionPreset1920x1080"}, True)
+                have_in.add(name)
+            elif name not in have_in:
                 c.create_input(scene, name, "browser_source", {"url": f"http://127.0.0.1:{PORT}{urls[name]}", "width": 1920, "height": 1080,
                                "fps": 30, "reroute_audio": False, "shutdown": False, "restart_when_active": False}, True)
                 have_in.add(name)
             else: c.create_scene_item(scene, name, True)
-            if scene == "ER Program + Cam 1" and name == "Phone cam 1":   # corner picture, 24 px from the edges
+            if (scene, name) in (("ER Program + Cam 1", "Phone cam 1"), ("ER Program + Camera", "ER Camera")):   # corner picture, 24 px from the edges
                 iid = c.get_scene_item_id(scene, name).scene_item_id
                 c.set_scene_item_transform(scene, iid, {"positionX": 1920 - 24 - 448, "positionY": 1080 - 24 - 252,
                                                         "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsWidth": 448, "boundsHeight": 252})
     return {"scenes": [x[0] for x in scenes], "new": made}
+
+def obs_follow_camera(dev):
+    """Point OBS's "ER Camera" source at the camera picked in the panel."""
+    try:
+        c = obs_client()
+        if dev and "ER Camera" in {i["inputName"] for i in c.get_input_list().inputs}:
+            c.set_input_settings("ER Camera", {"device": dev}, True)
+    except Exception as e: print("obs camera follow:", e, flush=True)
 
 def obs_do(d):
     c = obs_client()
@@ -374,6 +389,9 @@ class H(BaseHTTPRequestHandler):
             u = urllib.parse.parse_qs(u.query).get("u", [""])[0][:400]; b = io.BytesIO()
             segno.make(u or " ", error="m").save(b, kind="svg", scale=10, border=0, dark="#000", light="#fff")
             return self.send(200, b.getvalue(), "image/svg+xml")
+        if p == "/api/campreview.jpg":
+            if not CAMPREVIEW[0] or time.time() - CAMPREVIEW[1] > 5: return self.send(404, "no preview", "text/plain")
+            return self.send(200, CAMPREVIEW[0], "image/jpeg")
         if p == "/api/state": return self.send(200, json.dumps(public(), ensure_ascii=False))
         if p == "/api/link":   # phone link, only shown to the local operator
             if not is_local(self): return self.send(403, "local only", "text/plain")
@@ -458,6 +476,9 @@ class H(BaseHTTPRequestHandler):
         if not self.authed(): return self.send(403, "forbidden", "text/plain")
         p = urllib.parse.urlparse(self.path).path
         n = int(self.headers.get("Content-Length") or 0)
+        if p == "/api/campreview":
+            if not is_local(self): return self.send(403, "only on the Mac", "text/plain")
+            CAMPREVIEW[0] = self.rfile.read(n)[:2_000_000]; CAMPREVIEW[1] = time.time(); return self.send(200, "{}")
         if p == "/api/upload":   # raw body, name in ?name=
             name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", ["upload"])[0]
             save_upload(name, self.rfile.read(n)); return self.send(200, '{"ok":true}')
@@ -519,6 +540,18 @@ class H(BaseHTTPRequestHandler):
                             try: q.get_nowait()
                             except queue.Empty: break
                         q.put_nowait(None)
+            elif p == "/api/native":   # the Mac's own camera (Continuity iPhone, USB, built-in)
+                with LOCK:
+                    n = S.setdefault("native", {"id": None, "layout": "off", "zoom": 1.0, "cx": 0.5, "cy": 0.5, "centerStage": False})
+                    if "id" in d: n["id"] = d["id"] or None
+                    if d.get("layout") in ("off", "full", "pip"): n["layout"] = d["layout"]
+                    if "zoom" in d: n["zoom"] = max(1.0, min(4.0, float(d["zoom"])))
+                    for k in ("cx", "cy"):
+                        if k in d: n[k] = max(0.0, min(1.0, float(d[k])))
+                    if "centerStage" in d: n["centerStage"] = bool(d["centerStage"])
+                    if n["layout"] != "off": S["black"] = False
+                changed()
+                if "id" in d: threading.Thread(target=obs_follow_camera, args=(n["id"],), daemon=True).start()
             elif p == "/api/rtc":
                 r = RTC.get(str(d.get("to", "")))
                 if not r or str(d.get("from", "")) not in RTC: return self.send(404, '{"error":"no such peer"}')
@@ -540,8 +573,11 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, json.dumps({"result": obs_setup()}))
                 obs_do(d)
             elif p == "/api/app":   # health ping from the Swift shell
-                APP.update({k: d[k] for k in ("led", "ledName", "ax", "listen", "screen", "mirroring") if k in d}); APP["seen"] = time.time()
-                return self.send(200, json.dumps({"mode": S["mode"], "rev": S["rev"]}))
+                before = (APP.get("devices"), APP.get("camstatus"))
+                APP.update({k: d[k] for k in ("led", "ledName", "ax", "listen", "screen", "mirroring", "devices", "camstatus", "centerStage") if k in d})
+                APP["seen"] = time.time()
+                if (APP.get("devices"), APP.get("camstatus")) != before: broadcast()
+                return self.send(200, json.dumps({"mode": S["mode"], "rev": S["rev"], "native": S.get("native")}))
             else: return self.send(404, '{"error":"no such endpoint"}')
         except Exception as e:
             return self.send(500, json.dumps({"error": str(e)}))

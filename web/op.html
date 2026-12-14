@@ -111,6 +111,15 @@ details.pop .sheet{position:absolute;right:0;top:34px;z-index:20;background:var(
 .transport .tog svg{width:18px;height:18px}
 .transport .tog.on{background:var(--pgm);border-color:var(--pgm);color:var(--pgm-ink)}
 .stage>*{flex-shrink:0}
+.ncam{display:grid;grid-template-columns:minmax(0,300px) 1fr;gap:14px;align-items:start;border:1px solid var(--line);border-radius:var(--r);padding:10px;background:var(--panel)}
+.npv{position:relative;aspect-ratio:16/9;background:#050505;border-radius:6px;overflow:hidden;cursor:crosshair;outline:1px solid var(--line)}
+.npv.live{outline:2px solid var(--pgm)}
+.npv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.npv i{position:absolute;border:2px solid var(--pvw);border-radius:3px;pointer-events:none;display:none}
+.npv span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--tx-3);font-size:12px;text-align:center;padding:8px}
+.nctl{display:flex;flex-direction:column;gap:8px;min-width:0}
+.nctl select{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 8px}
+#nlay button.on{background:var(--pgm);color:var(--pgm-ink)}
 .camrow{display:flex;gap:10px;overflow-x:auto;padding:4px 3px 2px}
 .cam{flex:none;width:150px;display:flex;flex-direction:column;gap:6px}
 .cam .vid{position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:#050505;outline:1px solid var(--line)}
@@ -205,6 +214,7 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
   .stage{display:contents}
   .monitors{order:1;padding:12px 12px 0}
   .strip{order:2;padding:10px 12px}
+  .ncam{order:3;margin:0 12px 10px;grid-template-columns:1fr}
   .camrow{order:3;padding:0 12px 10px!important}
   .rundown{order:4}
   .util{order:5;margin:12px}
@@ -277,6 +287,16 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
     <button class="tog" id="share" title="Show the laptop screen on the LED  S"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="4" width="13" height="9" rx="1.2"/><path d="M1.5 15.5h17"/></svg>Laptop</button>
    </div>
    <div class="keys"><span><kbd>→</kbd> <kbd>Space</kbd> next</span><span><kbd>←</kbd> back</span><span><kbd>[</kbd> <kbd>]</kbd> item</span><span><kbd>B</kbd> black</span><span><kbd>S</kbd> laptop</span><span><kbd>T</kbd> timer</span><span>Clicker works from any app</span></div>
+   <div class="ncam" id="ncam">
+    <div class="npv" id="npv" title="Tap to center the shot"><img id="npvimg" alt=""><i id="npvbox"></i><span id="npvmsg">Pick a camera</span></div>
+    <div class="nctl">
+     <div class="hd"><span class="lbl">Camera</span><span class="muted" id="nstatus"></span></div>
+     <select id="ndev" aria-label="Camera"></select>
+     <div class="seg" id="nlay"><button data-l="full">Full</button><button data-l="pip">Corner</button><button data-l="off">Off</button></div>
+     <div class="seg" id="nzoom"><button data-z="1">1×</button><button data-z="1.5">1.5×</button><button data-z="2">2×</button><button data-z="3">3×</button></div>
+     <span class="switch" id="ncs" role="switch" tabindex="0"><i></i>Center Stage</span>
+    </div>
+   </div>
    <div class="camrow" id="camrow"></div>
    <div class="strip" id="strip"></div>
    <footer class="util">
@@ -378,7 +398,7 @@ function render() {
     $('strip').innerHTML = sk ? Array.from({length: it.pages}, (_, i) => `<button data-page="${i}" class="${i < S.cur.page ? 'd' : i === S.cur.page ? 'c' : i === S.cur.page + 1 ? 'n' : ''}"><img loading="lazy" src="${thumb(it, i)}" alt="">${i + 1}</button>`).join('') : '';
     const c = $('strip').querySelector('.c'); if (c) $('strip').scrollLeft = Math.max(0, c.offsetLeft - $('strip').clientWidth / 2 + 54);
   }
-  renderCams();
+  renderCams(); renderNative();
   // preview
   const nx = upNext(); monitor($('pvw'), nx.it, nx.page); $('pvwTag').textContent = nx.item ? 'NEXT ITEM' : 'NEXT';
   $('pvwT').innerHTML = `<span>${esc(nx.text)}</span>`;
@@ -450,6 +470,39 @@ function tick() {
   document.querySelectorAll('#presets button').forEach(b => b.classList.toggle('on', +b.dataset.m * 60 === t.dur));
 }
 setInterval(tick, 250);
+let nKey = '';
+function renderNative() {
+  const n = S.native || {}, devs = (S.app && S.app.devices) || [], st = S.app && S.app.camstatus;
+  const k = JSON.stringify([devs, n.id]);
+  if (k !== nKey) {
+    nKey = k;
+    const label = d => (d.kind === 'iphone' ? 'iPhone · ' : d.kind === 'usb' ? 'USB · ' : '') + d.name;
+    $('ndev').innerHTML = `<option value="">No camera</option>` + devs.map(d => `<option value="${esc(d.id)}" ${d.id === n.id ? 'selected' : ''}>${esc(label(d))}</option>`).join('')
+      + (n.id && !devs.find(d => d.id === n.id) ? `<option value="${esc(n.id)}" selected>Saved camera (not connected)</option>` : '');
+  }
+  $('nstatus').textContent = !n.id ? '' : st === 'live' ? (n.layout === 'off' ? 'Ready' : n.layout === 'pip' ? 'On LED · corner' : 'On LED') : st === 'starting' ? 'Waking the camera…' : 'Not connected. Unlock the iPhone and put it near the Mac';
+  document.querySelectorAll('#nlay button').forEach(b => b.classList.toggle('on', b.dataset.l === n.layout && n.layout !== 'off'));
+  document.querySelectorAll('#nzoom button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.z - (n.zoom || 1)) < 0.01));
+  $('ncs').classList.toggle('on', !!n.centerStage);
+  $('npv').classList.toggle('live', !!n.id && n.layout !== 'off');
+  const z = n.zoom || 1, w = 100 / z, bx = $('npvbox');
+  if (n.id && z > 1.01) {
+    const l = Math.min(100 - w, Math.max(0, (n.cx ?? .5) * 100 - w / 2)), t = Math.min(100 - w, Math.max(0, (n.cy ?? .5) * 100 - w / 2));
+    Object.assign(bx.style, {display: 'block', left: l + '%', top: t + '%', width: w + '%', height: w + '%'});
+  } else bx.style.display = 'none';
+  $('npvmsg').style.display = n.id ? 'none' : 'flex';
+}
+setInterval(() => {   // live preview of the Mac's camera, about two frames a second
+  if (!S || !(S.native || {}).id) return;
+  const img = new Image(); img.onload = () => { $('npvimg').src = img.src; $('npvmsg').style.display = 'none'; };
+  img.onerror = () => { $('npvmsg').textContent = 'No picture yet'; $('npvmsg').style.display = 'flex'; };
+  img.src = '/api/campreview.jpg?t=' + Date.now();
+}, 500);
+$('ndev').onchange = e => post('/api/native', {id: e.target.value || null});
+$('nlay').onclick = e => { const l = e.target.dataset.l; if (l) post('/api/native', {layout: l}); };
+$('nzoom').onclick = e => { const z = e.target.dataset.z; if (z) post('/api/native', {zoom: +z}); };
+$('ncs').onclick = () => post('/api/native', {centerStage: !(S.native || {}).centerStage});
+$('npv').onclick = e => { const r = $('npv').getBoundingClientRect(); post('/api/native', {cx: (e.clientX - r.left) / r.width, cy: (e.clientY - r.top) / r.height}); };
 const LOCAL = ['127.0.0.1', 'localhost'].includes(location.hostname);
 let CAMS = {}, camKey = '';
 function renderCams() {
