@@ -14,6 +14,20 @@ INBOX, MUSIC = f"{HOME}/Inbox", f"{HOME}/music"
 CFG = os.path.expanduser("~/.config/event-runner")
 PORT = int(os.environ.get("RUNNER_PORT", "8720"))
 TLS_PORT = PORT + 1
+TS_PROXY_PORT = PORT + 2   # Tailscale serve (real https certificate) forwards here
+TS_HTTPS_PORT = 8443
+TS_NAME = [""]
+
+def tailscale_https():
+    """Serve Event Runner over Tailscale https with a real certificate, so phones on the tailnet get no warning."""
+    try:
+        st = json.loads(subprocess.run(["/usr/local/bin/tailscale", "status", "--json"], capture_output=True, text=True, timeout=5).stdout)
+        name = st["Self"]["DNSName"].rstrip(".")
+        r = subprocess.run(["/usr/local/bin/tailscale", "serve", "--bg", f"--https={TS_HTTPS_PORT}", f"http://127.0.0.1:{TS_PROXY_PORT}"],
+                           capture_output=True, text=True, timeout=20)
+        if r.returncode == 0: TS_NAME[0] = name
+        else: print("tailscale serve:", (r.stderr or r.stdout).strip()[:200], flush=True)
+    except Exception as e: print("tailscale https off:", e, flush=True)
 os.makedirs(CFG, exist_ok=True); os.makedirs(f"{INBOX}/done", exist_ok=True); os.makedirs(MUSIC, exist_ok=True)
 TOKEN_F = f"{CFG}/token"
 if not os.path.exists(TOKEN_F): open(TOKEN_F, "w").write(secrets.token_urlsafe(9))
@@ -251,9 +265,10 @@ def obs_setup():
     ncams = max(2, min(4, len(S.get("camslots", []))))
     def src(name, path):
         return name, path
-    sources = [src("ER Program", "/program")] + [src(f"ER Cam {n}", f"/obscam?slot={n}") for n in range(1, ncams + 1)]
-    scenes = [("ER Program", ["ER Program"]), ("ER Program + Cam 1", ["ER Program", "ER Cam 1"])] + \
-             [(f"ER Cam {n}", [f"ER Cam {n}"]) for n in range(1, ncams + 1)]
+    # scenes and sources share one namespace in OBS, so sources get their own names
+    sources = [src("Event Runner program", "/program")] + [src(f"Phone cam {n}", f"/obscam?slot={n}") for n in range(1, ncams + 1)]
+    scenes = [("ER Program", ["Event Runner program"]), ("ER Program + Cam 1", ["Event Runner program", "Phone cam 1"])] + \
+             [(f"ER Cam {n}", [f"Phone cam {n}"]) for n in range(1, ncams + 1)]
     made = []
     urls = dict(sources)
     for scene, items in scenes:
@@ -266,7 +281,7 @@ def obs_setup():
                                "fps": 30, "reroute_audio": False, "shutdown": False, "restart_when_active": False}, True)
                 have_in.add(name)
             else: c.create_scene_item(scene, name, True)
-            if scene == "ER Program + Cam 1" and name == "ER Cam 1":   # corner picture, 24 px from the edges
+            if scene == "ER Program + Cam 1" and name == "Phone cam 1":   # corner picture, 24 px from the edges
                 iid = c.get_scene_item_id(scene, name).scene_item_id
                 c.set_scene_item_transform(scene, iid, {"positionX": 1920 - 24 - 448, "positionY": 1080 - 24 - 252,
                                                         "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsWidth": 448, "boundsHeight": 252})
@@ -279,7 +294,8 @@ def obs_do(d):
     if d.get("scene"): c.set_current_program_scene(d["scene"])
 
 # ---------------- HTTP ----------------
-def is_local(h): return h.client_address[0] in ("127.0.0.1", "::1")
+def is_local(h):   # the Tailscale proxy port is never "this Mac", even though it connects from 127.0.0.1
+    return h.client_address[0] in ("127.0.0.1", "::1") and not getattr(h.server, "remote_only", False)
 CT = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
       ".png": "image/png", ".svg": "image/svg+xml", ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".mov": "video/quicktime",
       ".webm": "video/webm", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json", ".gif": "image/gif", ".webp": "image/webp"}
@@ -335,10 +351,11 @@ class H(BaseHTTPRequestHandler):
             if not is_local(self): return self.send(403, "local only", "text/plain")
             ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
             lan = lan_ip()
-            return self.send(200, json.dumps({"tailnet": f"http://{ts}:{PORT}/?k={TOKEN}" if ts else "",
+            tsu = f"https://{TS_NAME[0]}:{TS_HTTPS_PORT}" if TS_NAME[0] else ""
+            return self.send(200, json.dumps({"tailnet": f"{tsu}/?k={TOKEN}" if tsu else (f"http://{ts}:{PORT}/?k={TOKEN}" if ts else ""),
                                               "lan": f"https://{lan}:{TLS_PORT}/?k={TOKEN}" if lan else "",
                                               "cam_lan": f"https://{lan}:{TLS_PORT}/cam?k={TOKEN}" if lan else "",
-                                              "cam_tailnet": f"https://{ts}:{TLS_PORT}/cam?k={TOKEN}" if ts else ""}))
+                                              "cam_tailnet": f"{tsu}/cam?k={TOKEN}" if tsu else ""}))
         if p == "/rtc":   # WebRTC signaling: one stream per phone camera or viewer
             qs = urllib.parse.parse_qs(u.query)
             pid = qs.get("id", [""])[0][:64]; role = qs.get("role", ["viewer"])[0]
@@ -541,9 +558,9 @@ def health_loop():   # tell panels when the shell stops reporting
 if __name__ == "__main__":
     for f in (inbox_loop, music_loop, obs_loop, health_loop): threading.Thread(target=f, daemon=True).start()
     ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
-    def start(addr, port, tls=False, block=False):
+    def start(addr, port, tls=False, block=False, remote_only=False):
         try:
-            srv = ThreadingHTTPServer((addr, port), H); srv.daemon_threads = True; srv.tls = tls
+            srv = ThreadingHTTPServer((addr, port), H); srv.daemon_threads = True; srv.tls = tls; srv.remote_only = remote_only
             if tls:
                 import ssl
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(*tls_cert([lan_ip(), ts]))
@@ -552,6 +569,8 @@ if __name__ == "__main__":
             threading.Thread(target=srv.serve_forever, daemon=True).start()
         except OSError as e: print(f"skip {addr}:{port}: {e}", flush=True)
     if ts: start(ts, PORT)                  # Tailscale is already encrypted
-    start("0.0.0.0", TLS_PORT, tls=True)    # same Wi-Fi: phones and cameras over https
+    start("0.0.0.0", TLS_PORT, tls=True)    # same Wi-Fi: phones and cameras over https (self-signed)
+    start("127.0.0.1", TS_PROXY_PORT, remote_only=True)   # behind tailscale serve: real certificate, token required
+    threading.Thread(target=tailscale_https, daemon=True).start()
     print(f"Event Runner on http://127.0.0.1:{PORT}  show={SHOW}", flush=True)
     start("127.0.0.1", PORT, block=True)

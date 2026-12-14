@@ -226,9 +226,9 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
 <body>
 <div class="camsheet" id="camsheet"><div>
  <div style="display:flex;justify-content:space-between;align-items:center"><b>Add a phone camera</b><button id="camclose">Done</button></div>
- <div class="seg" id="camnet" style="margin-top:12px"><button data-net="cam_lan" class="on">Same Wi-Fi</button><button data-net="cam_tailnet">Tailscale</button></div>
+ <div class="seg" id="camnet" style="margin-top:12px"><button data-net="cam_tailnet" class="on">Tailscale</button><button data-net="cam_lan">Same Wi-Fi</button></div>
  <div id="camqr" class="muted" style="min-height:40px"></div>
- <div class="muted" style="font-size:12px;line-height:1.5">Scan with the camera phone. Safari warns that the connection is not private once (this Mac signs its own certificate): tap Show Details, then visit this website. Keep the page open and the phone plugged in.</div>
+ <div class="muted" style="font-size:12px;line-height:1.5" id="camhint"></div>
 </div></div>
 <div id="conn">Reconnecting to Event Runner…</div>
 <div class="app">
@@ -471,13 +471,16 @@ $('camrow').onclick = e => {
   const id = b.closest('[data-cam]').dataset.cam, a = b.dataset.act;
   post('/api/cam', a === 'off' ? {id: null} : {id, layout: a});
 };
-let camNet = 'cam_lan';
+let camNet = 'cam_tailnet';
 function showCamQR() {
   const u = LINKS[camNet];
   $('camqr').innerHTML = u ? `<img src="/api/qr.svg?u=${encodeURIComponent(u)}" alt="Camera QR code">` : `<p>${camNet === 'cam_lan' ? 'This Mac is not on Wi-Fi.' : 'Tailscale is not running.'}</p>`;
   document.querySelectorAll('#camnet button').forEach(b => b.classList.toggle('on', b.dataset.net === camNet));
+  $('camhint').textContent = camNet === 'cam_tailnet'
+    ? 'For phones signed in to your Tailscale. Opens straight away, works on any network. Keep the page open and the phone plugged in.'
+    : 'For any phone on this Wi-Fi. Safari warns once that the connection is not private: tap Show Details, then visit this website.';
 }
-function openCamSheet() { $('camsheet').classList.add('on'); fetch('/api/link').then(r => r.json()).then(d => { LINKS = d; if (!d.cam_lan && d.cam_tailnet) camNet = 'cam_tailnet'; showCamQR(); }); }
+function openCamSheet() { $('camsheet').classList.add('on'); fetch('/api/link').then(r => r.json()).then(d => { LINKS = d; if (!d.cam_tailnet && d.cam_lan) camNet = 'cam_lan'; showCamQR(); }); }
 $('camnet').onclick = e => { if (e.target.dataset.net) { camNet = e.target.dataset.net; showCamQR(); } };
 $('camclose').onclick = () => $('camsheet').classList.remove('on');
 $('camsheet').onclick = e => { if (e.target.id === 'camsheet') $('camsheet').classList.remove('on'); };
