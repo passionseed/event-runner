@@ -102,7 +102,7 @@ function status() {
 function signal() {
   const name = $('name').value.trim() || 'Phone camera';
   es = new EventSource(`/rtc?id=${encodeURIComponent(id)}&role=cam&name=${encodeURIComponent(name)}`);
-  es.onmessage = async e => {
+  es.addEventListener('rtc', async e => {
     const m = JSON.parse(e.data);
     try {
       if (m.type === 'viewer') await offerTo(m.from, m.where);
@@ -111,7 +111,7 @@ function signal() {
       else if (m.type === 'left' && pcs[m.from]) { pcs[m.from].close(); delete pcs[m.from]; }
     } catch (err) { console.log(err); }
     status();
-  };
+  });
   es.onerror = () => { $('st').textContent = 'Reconnecting…'; $('st').className = 'st'; };
 }
 // tally from the show state

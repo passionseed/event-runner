@@ -596,7 +596,8 @@ function openCamSheet() { $('camsheet').classList.add('on'); fetch('/api/link').
 $('camnet').onclick = e => { if (e.target.dataset.net) { camNet = e.target.dataset.net; showCamQR(); } };
 $('camclose').onclick = () => $('camsheet').classList.remove('on');
 $('camsheet').onclick = e => { if (e.target.id === 'camsheet') $('camsheet').classList.remove('on'); };
-if (LOCAL && window.ERViewer) CAMS = ERViewer('op', s => { CAMS = s; camKey = ''; renderCams(); render(); });
+const OPV = (LOCAL && window.ERViewer) ? ERViewer('op', s => { CAMS = s; camKey = ''; renderCams(); if (S) render(); }) : null;
+if (OPV) CAMS = OPV.streams;
 
 // actions
 $('strip').onclick = e => { const b = e.target.closest('[data-page]'); if (b) post('/api/go', {page: +b.dataset.page}); };
@@ -651,7 +652,7 @@ window.addEventListener('keydown', e => {
   else if (k === 't' || k === 'T') $('tstart').click();
 });
 function connect() {
-  const es = new EventSource('/events');
+  const es = OPV ? OPV.es : new EventSource('/events');
   es.addEventListener('state', e => { S = JSON.parse(e.data); skew = S.now - Date.now() / 1000; $('conn').style.display = 'none'; render(); });
   es.onerror = () => {
     $('conn').style.display = 'block';

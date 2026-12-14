@@ -33,6 +33,8 @@ video.layer{object-fit:contain;background:#000}
 <div id="black" class="layer"></div>
 <div id="ov" class="layer"></div>
 <div id="timer"></div>
+<script>window.addEventListener('error', e => { try { navigator.sendBeacon('/api/clientlog', 'led ' + location.pathname + ': ' + e.message + ' @' + e.lineno); } catch (x) {} });
+window.addEventListener('unhandledrejection', e => { try { navigator.sendBeacon('/api/clientlog', 'led promise: ' + (e.reason && e.reason.message || e.reason)); } catch (x) {} });</script>
 <script src="/static/rtc.js"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -116,7 +118,8 @@ function showCam() {
     v.className = 'layer' + (cs.layout === 'pip' ? ' pip' : ''); v.style.display = 'block';
   } else { v.style.display = 'none'; if (!cs.id) v.srcObject = null; }
 }
-CAMS = ERViewer(program ? 'prog' : 'led', s => { CAMS = s; showCam(); });
+const V = ERViewer(program ? 'prog' : 'led', s => { CAMS = s; showCam(); });
+CAMS = V.streams;
 function sendKey(key) {
   const f = $('web');
   try {
@@ -126,7 +129,7 @@ function sendKey(key) {
       target.dispatchEvent(new KeyboardEvent(type, {key, code, keyCode: key === 'ArrowRight' ? 39 : 37, which: key === 'ArrowRight' ? 39 : 37, bubbles: true, cancelable: true}));
   } catch (e) { console.log('key forward failed', e); }
 }
-const es = new EventSource('/events');
+const es = V.es;
 es.addEventListener('state', e => { S = JSON.parse(e.data); render(); });
 es.addEventListener('key', e => sendKey(JSON.parse(e.data).key));
 </script>

@@ -47,8 +47,29 @@ PAIRS = set()         # (cam id, viewer id) that have a live connection
 def rtc_to(peer, msg):
     r = RTC.get(peer)
     if r:
-        try: r["q"].put_nowait(json.dumps(msg))
+        try: r["q"].put_nowait(f"event: rtc\ndata: {json.dumps(msg)}\n\n".encode())
         except Exception: pass
+
+def rtc_join(pid, role, name, where, local, q):
+    """Register a camera or viewer on a stream queue (its own /rtc stream, or the page's /events stream)."""
+    old = RTC.get(pid)
+    if old and old["q"] is not q:
+        try: old["q"].put_nowait(None)
+        except Exception: pass
+    RTC[pid] = {"q": q, "role": role, "name": name[:24], "where": where[:12], "since": time.time(), "local": local}
+    for pr in [x for x in PAIRS if pid in x]: PAIRS.discard(pr)   # a reconnect starts fresh
+    if role == "cam":
+        with LOCK:   # a phone keeps its slot (Cam 1, Cam 2…) across reconnects, so OBS sources stay put
+            sl = S.setdefault("camslots", [])
+            if pid not in sl: sl.append(pid); del sl[:-8]; save()
+    rtc_reconcile(); broadcast()
+
+def rtc_leave(pid, q):
+    if RTC.get(pid, {}).get("q") is q:
+        RTC.pop(pid, None)
+        for pr in [x for x in PAIRS if pid in x]:
+            PAIRS.discard(pr); rtc_to(pr[0] if pr[1] == pid else pr[1], {"type": "left", "from": pid})
+        broadcast()
 
 def wants(where, cam):
     """Each phone encodes one stream per screen, so a camera only goes to screens that show it."""
@@ -461,8 +482,12 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); p = u.path
+        if os.environ.get("ER_DEBUG") and "OBS" in (self.headers.get("User-Agent") or ""): print("OBS GET", p, flush=True)
         if p == "/api/ping": return self.send(200, '{"ok":true}')
-        if not self.authed(): return self.send(403, "forbidden", "text/plain")
+        if not self.authed():
+            print(f"403 GET {p} from {self.client_address[0]} host={self.headers.get('Host')} origin={self.headers.get('Origin')} "
+                  f"fetch-site={self.headers.get('Sec-Fetch-Site')}", flush=True)
+            return self.send(403, "forbidden", "text/plain")
         ck = {} if is_local(self) else {"Set-Cookie": f"erk={TOKEN}; Path=/; Max-Age=86400; SameSite=Strict" + ("; Secure" if self.server.tls else "")}
         if p in ("/", "/op"): return self.send(200, open(f"{HERE}/web/op.html", "rb").read(), "text/html; charset=utf-8", ck)
         if p == "/cam": return self.send(200, open(f"{HERE}/web/cam.html", "rb").read(), "text/html; charset=utf-8", ck)
@@ -493,42 +518,26 @@ class H(BaseHTTPRequestHandler):
             if not pid or role not in ("cam", "viewer"): return self.send(400, "bad peer", "text/plain")
             if role == "viewer" and not is_local(self): return self.send(403, "viewers run on the Mac", "text/plain")
             q = queue.Queue(maxsize=500)
-            old = RTC.get(pid)
-            if old:
-                try: old["q"].put_nowait(None)
-                except Exception: pass
-            RTC[pid] = {"q": q, "role": role, "name": qs.get("name", ["Camera"])[0][:24], "where": qs.get("where", [""])[0][:12],
-                        "since": time.time(), "local": is_local(self)}
-            to = rtc_to
-            for pr in [x for x in PAIRS if pid in x]: PAIRS.discard(pr)   # a reconnect starts fresh
-            if role == "cam":
-                with LOCK:   # a phone keeps its slot (Cam 1, Cam 2…) across reconnects, so OBS sources stay put
-                    sl = S.setdefault("camslots", [])
-                    if pid not in sl: sl.append(pid); del sl[:-8]; save()
-            rtc_reconcile()
-            broadcast()
+            rtc_join(pid, role, qs.get("name", ["Camera"])[0], qs.get("where", [""])[0], is_local(self), q)
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
             try:
                 self.wfile.write(b": hi\n\n"); self.wfile.flush()
                 while True:
                     try: msg = q.get(timeout=3)
-                    except queue.Empty: msg = ""
+                    except queue.Empty: msg = b": ping\n\n"
                     if msg is None or self.revoked(): self.close_connection = True; break
-                    self.wfile.write(f"data: {msg}\n\n".encode() if msg else b": ping\n\n"); self.wfile.flush()
+                    self.wfile.write(msg); self.wfile.flush()
             except Exception: pass
-            finally:
-                if RTC.get(pid, {}).get("q") is q:
-                    RTC.pop(pid, None)
-                    for pr in [x for x in PAIRS if pid in x]:
-                        PAIRS.discard(pr); to(pr[0] if pr[1] == pid else pr[1], {"type": "left", "from": pid})
-                    broadcast()
+            finally: rtc_leave(pid, q)
             return
         if p == "/events":
             q = queue.Queue(maxsize=200)
             CLIENTS[q] = {"ip": self.client_address[0], "kind": device_kind(self.headers.get("User-Agent", "")),
                           "since": time.time(), "local": is_local(self),
                           "cam": urllib.parse.parse_qs(u.query).get("as", [""])[0] == "cam"}
-            broadcast()
+            qs = urllib.parse.parse_qs(u.query); peer = qs.get("peer", [""])[0][:64]
+            if peer and is_local(self): rtc_join(peer, "viewer", "", qs.get("where", [""])[0], True, q)
+            else: peer = ""; broadcast()
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive"); self.end_headers()
             try:
@@ -540,7 +549,9 @@ class H(BaseHTTPRequestHandler):
                     self.wfile.write(msg); self.wfile.flush()
             except Exception: pass
             finally:
-                CLIENTS.pop(q, None); broadcast()
+                CLIENTS.pop(q, None)
+                if peer: rtc_leave(peer, q)
+                broadcast()
             return
         m = re.fullmatch(r"/item/([\w-]+)/(.+)", p)
         if m:
@@ -564,6 +575,8 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/campreview":
             if not is_local(self): return self.send(403, "only on the Mac", "text/plain")
             CAMPREVIEW[0] = self.rfile.read(n)[:2_000_000]; CAMPREVIEW[1] = time.time(); return self.send(200, "{}")
+        if p == "/api/clientlog":   # page errors (LED, OBS sources) end up in runnerd.log
+            print("page error:", self.rfile.read(min(n, 2000)).decode(errors="ignore"), flush=True); return self.send(200, "{}")
         if p == "/api/upload":   # raw body, name in ?name=
             name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", ["upload"])[0]
             save_upload(name, self.rfile.read(n)); return self.send(200, '{"ok":true}')

@@ -12,6 +12,6 @@ function show() {
   if (st && v.srcObject !== st) { v.srcObject = st; v.play().catch(() => {}); }
   if (!st) v.srcObject = null;
 }
-new EventSource('/events').addEventListener('state', e => { S = JSON.parse(e.data); show(); });
-CAMS = ERViewer('slot' + slot, s => { CAMS = s; show(); });
+const V = ERViewer('slot' + slot, s => { CAMS = s; show(); }); CAMS = V.streams;
+V.es.addEventListener('state', e => { S = JSON.parse(e.data); show(); });
 </script></body></html>
