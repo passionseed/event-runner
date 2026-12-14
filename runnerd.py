@@ -655,9 +655,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/rtc":
                 r = RTC.get(str(d.get("to", "")))
                 if not r or str(d.get("from", "")) not in RTC: return self.send(404, '{"error":"no such peer"}')
-                msg = {**(d.get("data") or {}), "from": d["from"]}
-                try: r["q"].put_nowait(json.dumps(msg))
-                except Exception: pass
+                rtc_to(str(d["to"]), {**(d.get("data") or {}), "from": d["from"]})
             elif p == "/api/cam":
                 with LOCK:
                     cs = S.setdefault("camshow", {"id": None, "layout": "full"})
