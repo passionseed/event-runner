@@ -1,0 +1,117 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LED</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
+.layer{position:absolute;inset:0;width:100%;height:100%;border:0}
+img.layer{object-fit:contain;opacity:0;transition:opacity .18s linear}
+img.layer.on{opacity:1}
+video.layer{object-fit:contain;background:#000}
+#black{background:#000;opacity:0;transition:opacity .25s;pointer-events:none;z-index:5}
+#black.on{opacity:1}
+#share{display:none;align-items:center;justify-content:center;color:#555;font:600 4vh system-ui;z-index:3;background:#000}
+#ov{display:none;z-index:8;color:#fff;font-family:Trirong,Georgia,serif;font-weight:600;text-align:center;align-items:center;justify-content:center;
+  white-space:pre-wrap;word-break:break-word;line-height:1.25;box-sizing:border-box;padding:0 6vw}
+#ov.full{display:flex;inset:0;background:#181d18}
+#ov.top{display:flex;top:0;bottom:auto;height:24vh;background:rgba(10,12,10,.88)}
+#ov.qr{display:flex;inset:0;background:#181d18;gap:6vw;text-align:left}
+#ov .qrbox{background:#fff;padding:2.4vh;border-radius:1.6vh;line-height:0}
+#ov .qrbox img{width:62vh;height:62vh;image-rendering:pixelated}
+#timer{position:absolute;right:2vw;bottom:2vh;z-index:9;font:700 6vh ui-monospace,Menlo,monospace;color:#fff;background:rgba(0,0,0,.6);
+  padding:.4vh 1.6vh;border-radius:1vh;display:none}
+#timer.warn{color:#ffd24a}#timer.over{color:#ff5a4f}
+#empty{display:none;align-items:center;justify-content:center;color:#333;font:600 3vh system-ui}
+</style></head>
+<body>
+<img id="a" class="layer"><img id="b" class="layer">
+<iframe id="web" class="layer" style="display:none;background:#000" allow="autoplay; fullscreen"></iframe>
+<video id="vid" class="layer" style="display:none" playsinline></video>
+<div id="share" class="layer">Laptop screen</div>
+<div id="empty" class="layer">Event Runner: no slides yet</div>
+<div id="black" class="layer"></div>
+<div id="ov" class="layer"></div>
+<div id="timer"></div>
+<script>
+const $ = id => document.getElementById(id);
+const shell = new URLSearchParams(location.search).has('shell');
+if (shell) $('share').textContent = '';
+let S = null, front = $('a'), back = $('b'), shownKey = '', webKey = '', vidKey = '', ovKey = '';
+const pageUrl = (it, n) => `/item/${it.id}/p${String(n + 1).padStart(3, '0')}.jpg`;
+const preload = [];
+function showImage(url) {
+  if (front.dataset.src === url) return;
+  const im = back;
+  im.onload = () => { im.classList.add('on'); front.classList.remove('on'); [front, back] = [im, front]; };
+  im.dataset.src = url; im.src = url;
+}
+function render() {
+  const it = S.items[S.cur.item];
+  const mode = it ? it.type : 'none';
+  $('empty').style.display = it ? 'none' : 'flex';
+  // slides
+  if (mode === 'slides') {
+    showImage(pageUrl(it, S.cur.page));
+    for (const d of [1, 2]) if (S.cur.page + d < it.pages) { const p = new Image(); p.src = pageUrl(it, S.cur.page + d); preload.push(p); if (preload.length > 6) preload.shift(); }
+    $('a').style.display = $('b').style.display = '';
+  } else { $('a').classList.remove('on'); $('b').classList.remove('on'); front.dataset.src = back.dataset.src = ''; }
+  // web deck
+  const wk = mode === 'web' ? it.id : '';
+  if (wk !== webKey) {
+    webKey = wk; const f = $('web');
+    if (wk) { f.src = `/item/${it.id}/${it.entry}`; f.style.display = ''; f.onload = () => { try { f.contentWindow.focus(); } catch (e) {} }; }
+    else { f.src = 'about:blank'; f.style.display = 'none'; }
+  }
+  // video
+  const vk = mode === 'video' ? it.id : '';
+  if (vk !== vidKey) {
+    vidKey = vk; const v = $('vid');
+    if (vk) { v.src = `/item/${it.id}/${it.file}`; v.style.display = ''; v.currentTime = 0; v.play().catch(() => {}); }
+    else { v.pause(); v.removeAttribute('src'); v.load(); v.style.display = 'none'; }
+  }
+  $('share').style.display = S.mode === 'share' ? 'flex' : 'none';
+  if (S.mode === 'share' && mode === 'video') $('vid').pause();
+  $('black').classList.toggle('on', !!S.black);
+  // overlay
+  const o = S.overlay || {kind: 'none'}; const k = JSON.stringify(o);
+  if (k !== ovKey) {
+    ovKey = k; const el = $('ov'); el.className = 'layer'; el.innerHTML = '';
+    if (o.kind === 'text' && o.text.trim()) {
+      el.classList.add(o.pos === 'top' ? 'top' : 'full');
+      const sp = document.createElement('span'); sp.textContent = o.text; sp.style.cssText = 'max-width:88vw;display:inline-block'; el.appendChild(sp);
+      let size = o.pos === 'top' ? 7 : 14; el.style.fontSize = size + 'vh';
+      const maxH = innerHeight * (o.pos === 'top' ? 0.2 : 0.8);
+      while ((sp.offsetHeight > maxH || sp.scrollWidth > innerWidth * 0.88) && size > 2) { size -= 0.5; el.style.fontSize = size + 'vh'; }
+    } else if (o.kind === 'qr' && o.text.trim()) {
+      el.classList.add('qr'); el.style.fontSize = '';
+      const [url, ...cap] = o.text.split('\n');
+      el.innerHTML = `<div class="qrbox"><img src="/api/qr.svg?u=${encodeURIComponent(url)}"></div><div style="max-width:44vw">
+        <div style="font-size:9vh;font-weight:700;line-height:1.08" id="qcap"></div>
+        <div style="font-size:3vh;opacity:.7;margin-top:2.5vh;font-family:ui-monospace,monospace" id="qurl"></div></div>`;
+      $('qcap').textContent = cap.join('\n'); $('qurl').textContent = url.replace(/^https?:\/\/(www\.)?/, '');
+    }
+  }
+  tick();
+}
+function fmt(s) { const neg = s < 0; s = Math.abs(Math.round(s)); return (neg ? '-' : '') + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function tick() {
+  if (!S) return;
+  const t = S.timer, el = $('timer');
+  if (!t.on_led) { el.style.display = 'none'; return; }
+  const used = t.acc + (t.started ? (Date.now() / 1000 - t.started) : 0), left = t.dur - used;
+  el.style.display = 'block'; el.textContent = fmt(left);
+  el.className = left < 0 ? 'over' : left <= 60 ? 'warn' : '';
+}
+setInterval(tick, 250);
+function sendKey(key) {
+  const f = $('web');
+  try {
+    const doc = f.contentDocument, code = key;
+    const target = doc.activeElement || doc.body;
+    for (const type of ['keydown', 'keyup'])
+      target.dispatchEvent(new KeyboardEvent(type, {key, code, keyCode: key === 'ArrowRight' ? 39 : 37, which: key === 'ArrowRight' ? 39 : 37, bubbles: true, cancelable: true}));
+  } catch (e) { console.log('key forward failed', e); }
+}
+const es = new EventSource('/events');
+es.addEventListener('state', e => { S = JSON.parse(e.data); render(); });
+es.addEventListener('key', e => sendKey(JSON.parse(e.data).key));
+</script>
+</body></html>

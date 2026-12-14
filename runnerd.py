@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Event Runner daemon: one show state, one API, served to the LED page, the operator panel and the phone.
+
+State lives in ~/EventRunner/shows/<show>/show.json, so a restart comes back on the same slide.
+Imported decks become page images (PDF, Keynote, PowerPoint, images), web decks are served from their
+folder, links open on the laptop and switch the LED to the laptop mirror.
+"""
+import json, os, queue, random, re, secrets, shutil, subprocess, threading, time, urllib.parse, uuid
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOME = os.path.expanduser("~/EventRunner")
+INBOX, MUSIC = f"{HOME}/Inbox", f"{HOME}/music"
+CFG = os.path.expanduser("~/.config/event-runner")
+PORT = int(os.environ.get("RUNNER_PORT", "8720"))
+os.makedirs(CFG, exist_ok=True); os.makedirs(f"{INBOX}/done", exist_ok=True); os.makedirs(MUSIC, exist_ok=True)
+TOKEN_F = f"{CFG}/token"
+if not os.path.exists(TOKEN_F): open(TOKEN_F, "w").write(secrets.token_urlsafe(9))
+TOKEN = open(TOKEN_F).read().strip()
+SHOW = open(f"{CFG}/show").read().strip() if os.path.exists(f"{CFG}/show") else "default"
+SDIR = f"{HOME}/shows/{SHOW}"
+os.makedirs(f"{SDIR}/items", exist_ok=True)
+SHOW_F = f"{SDIR}/show.json"
+PDFTOPPM = shutil.which("pdftoppm") or "/opt/homebrew/bin/pdftoppm"
+SOFFICE = shutil.which("soffice") or "/opt/homebrew/bin/soffice"
+
+LOCK = threading.RLock()
+CLIENTS = []          # SSE queues
+APP = {"seen": 0}     # health reported by the Swift shell
+IMPORTS = []          # [{name, status, error}]
+
+def blank_state():
+    return {"show": SHOW, "items": [], "cur": {"item": -1, "page": 0}, "black": False, "mode": "show",
+            "overlay": {"kind": "none", "text": "", "pos": "full"},
+            "timer": {"dur": 300, "started": None, "acc": 0.0, "on_led": False}, "rev": 0}
+try: S = {**blank_state(), **json.load(open(SHOW_F))}
+except Exception: S = blank_state()
+
+def save():
+    tmp = SHOW_F + ".tmp"; json.dump(S, open(tmp, "w"), ensure_ascii=False, indent=1); os.replace(tmp, SHOW_F)
+
+def public():
+    with LOCK:
+        d = json.loads(json.dumps(S))
+    d["app"] = {**APP, "alive": time.time() - APP["seen"] < 3}
+    d["imports"] = IMPORTS[-8:]; d["music"] = music_status(); d["obs"] = OBS_STATE; d["now"] = time.time()
+    return d
+
+def broadcast(event="state", data=None):
+    msg = f"event: {event}\ndata: {json.dumps(data if data is not None else public(), ensure_ascii=False)}\n\n".encode()
+    for q in list(CLIENTS):
+        try: q.put_nowait(msg)
+        except Exception: pass
+
+def changed():
+    with LOCK:
+        S["rev"] += 1; save()
+    broadcast()
+
+# ---------------- show control ----------------
+def item():
+    i = S["cur"]["item"]
+    return S["items"][i] if 0 <= i < len(S["items"]) else None
+
+def go(i=None, page=None):
+    with LOCK:
+        if i is not None:
+            i = max(0, min(len(S["items"]) - 1, int(i)))
+            if i != S["cur"]["item"]: S["cur"] = {"item": i, "page": 0}
+        it = item()
+        if it and page is not None:
+            S["cur"]["page"] = max(0, min(it.get("pages", 1) - 1, int(page)))
+        S["black"] = False
+        if it and it["type"] == "link":
+            S["mode"] = "share"; subprocess.Popen(["open", it["url"]])
+        elif i is not None and S["mode"] == "share": S["mode"] = "show"
+    changed()
+
+def step(d):
+    """Clicker next/back. Slides move a page; web decks get the arrow key; links pass (the app forwards the key)."""
+    with LOCK:
+        it = item()
+        if S["black"]: S["black"] = False; changed(); return "unblack"
+        if not it: return "empty"
+        if it["type"] == "web":
+            broadcast("key", {"key": "ArrowRight" if d > 0 else "ArrowLeft"}); return "web"
+        p = S["cur"]["page"] + d
+        if 0 <= p < it.get("pages", 1): S["cur"]["page"] = p; changed(); return "page"
+        return "end" if d > 0 else "start"
+
+def next_item(d):
+    with LOCK:
+        n = S["cur"]["item"] + d
+        if not (0 <= n < len(S["items"])): return
+    go(n)
+
+# ---------------- import ----------------
+def new_id(): return time.strftime("%H%M%S") + "-" + uuid.uuid4().hex[:4]
+def title_of(name): return re.sub(r"[_-]+", " ", os.path.splitext(os.path.basename(name))[0]).strip()[:60] or "Untitled"
+
+def pdf_to_pages(pdf, out):
+    subprocess.run([PDFTOPPM, "-jpeg", "-jpegopt", "quality=90", "-scale-to-x", "1920", "-scale-to-y", "-1", pdf, f"{out}/p"], check=True, capture_output=True)
+    subprocess.run([PDFTOPPM, "-jpeg", "-jpegopt", "quality=75", "-scale-to-x", "480", "-scale-to-y", "-1", pdf, f"{out}/t"], check=True, capture_output=True)
+    for pre in ("p", "t"):
+        fs = sorted([f for f in os.listdir(out) if re.fullmatch(pre + r"-\d+\.jpg", f)], key=lambda f: int(re.findall(r"\d+", f)[0]))
+        for n, f in enumerate(fs, 1): os.rename(f"{out}/{f}", f"{out}/{pre}{n:03d}.jpg")
+    return len([f for f in os.listdir(out) if re.fullmatch(r"p\d{3}\.jpg", f)])
+
+CONVERT = threading.Lock()   # LibreOffice and Keynote can only convert one file at a time
+def to_pdf(src, out):
+  with CONVERT:
+      ext = os.path.splitext(src)[1].lower()
+      pdf = f"{out}/deck.pdf"
+      if ext == ".key":
+          script = f'''tell application "Keynote"
+    set d to open POSIX file {json.dumps(src)}
+    export d to POSIX file {json.dumps(pdf)} as PDF
+    close d saving no
+  end tell'''
+          subprocess.run(["osascript", "-e", script], check=True, capture_output=True, timeout=180)
+      else:
+          subprocess.run([SOFFICE, "--headless", "--convert-to", "pdf", "--outdir", out, src], check=True, capture_output=True, timeout=180)
+          made = [f for f in os.listdir(out) if f.endswith(".pdf")]
+          if not made: raise RuntimeError("LibreOffice made no PDF")
+          os.rename(f"{out}/{made[0]}", pdf)
+      return pdf
+
+def import_path(src, title=None):
+    job = {"name": os.path.basename(src.rstrip("/")) or src, "status": "working", "error": ""}
+    IMPORTS.append(job)
+    it = {"id": new_id(), "type": "pending", "pages": 1, "title": title or title_of(src.rstrip("/")), "src": os.path.basename(src.rstrip("/"))}
+    with LOCK: S["items"].append(it)   # hold the slot so the running order matches drop order
+    changed()
+    try:
+        if re.match(r"https?://", src):
+            it.update(type="link", url=src, pages=1, title=title or urllib.parse.urlparse(src).netloc)
+        else:
+            src = os.path.abspath(os.path.expanduser(src)); ext = os.path.splitext(src)[1].lower()
+            out = f"{SDIR}/items/{it['id']}"; os.makedirs(out)
+            if os.path.isdir(src) or ext in (".html", ".htm"):
+                root, entry = (src, "index.html") if os.path.isdir(src) else os.path.split(src)
+                if not os.path.exists(f"{root}/{entry}"): raise RuntimeError("folder has no index.html")
+                it.update(type="web", root=root, entry=entry, pages=1)
+                if os.path.isdir(src): it["title"] = title or title_of(src)
+            elif ext == ".pdf":
+                it.update(type="slides", pages=pdf_to_pages(src, out))
+            elif ext in (".key", ".pptx", ".ppt", ".odp", ".docx"):
+                it.update(type="slides", pages=pdf_to_pages(to_pdf(src, out), out))
+            elif ext in (".png", ".jpg", ".jpeg", ".heic", ".webp", ".gif"):
+                subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "1920", src, "--out", f"{out}/p001.jpg"], check=True, capture_output=True)
+                subprocess.run(["sips", "-Z", "480", f"{out}/p001.jpg", "--out", f"{out}/t001.jpg"], check=True, capture_output=True)
+                it.update(type="slides", pages=1)
+            elif ext in (".mp4", ".mov", ".m4v", ".webm"):
+                shutil.copy(src, f"{out}/video{ext}"); it.update(type="video", file=f"video{ext}", pages=1)
+            else: raise RuntimeError(f"can't show {ext or 'this'} files: export a PDF")
+        with LOCK:
+            if S["cur"]["item"] < 0: S["cur"] = {"item": 0, "page": 0}
+        job["status"] = "done"; changed()
+    except Exception as e:
+        with LOCK:
+            cur = item()
+            if it in S["items"]: S["items"].remove(it)
+            if cur in S["items"]: S["cur"]["item"] = S["items"].index(cur)
+            elif S["cur"]["item"] >= len(S["items"]): S["cur"] = {"item": len(S["items"]) - 1, "page": 0}
+        job["status"] = "failed"; job["error"] = (getattr(e, "stderr", b"") or b"").decode(errors="ignore")[-200:] or str(e); changed()
+
+def save_upload(name, data):
+    name = os.path.basename(name) or "upload"
+    d = f"{HOME}/uploads"; os.makedirs(d, exist_ok=True)
+    p = f"{d}/{time.strftime('%H%M%S')}-{name}"; open(p, "wb").write(data)
+    threading.Thread(target=import_path, args=(p,), daemon=True).start()
+
+def inbox_loop():
+    seen = {}
+    while True:
+        try:
+            for f in os.listdir(INBOX):
+                p = f"{INBOX}/{f}"
+                if f.startswith(".") or f == "done" or f.endswith((".crdownload", ".download", ".part")): continue
+                sz = os.path.getsize(p) if os.path.isfile(p) else -1
+                if seen.get(f) == sz:           # size stable for one tick: done copying
+                    dest = f"{INBOX}/done/{f}"
+                    if os.path.exists(dest): dest = f"{INBOX}/done/{time.strftime('%H%M%S')}-{f}"
+                    shutil.move(p, dest); seen.pop(f, None); import_path(dest)
+                else: seen[f] = sz
+        except Exception: pass
+        time.sleep(1.5)
+
+# ---------------- music ----------------
+M = {"proc": None, "track": "", "vol": 0.25, "on": False}
+def music_status(): return {"on": M["on"], "track": M["track"] if M["on"] else "", "vol": M["vol"],
+                            "count": len([f for f in os.listdir(MUSIC) if f.lower().endswith((".mp3", ".m4a", ".wav", ".aac"))])}
+def music_loop():
+    while True:
+        if not M["on"]: time.sleep(0.3); continue
+        fs = [f for f in os.listdir(MUSIC) if f.lower().endswith((".mp3", ".m4a", ".wav", ".aac"))]
+        if not fs: M["on"] = False; broadcast(); continue
+        random.shuffle(fs)
+        for f in fs:
+            if not M["on"]: break
+            M["track"] = os.path.splitext(f)[0]; broadcast()
+            M["proc"] = subprocess.Popen(["afplay", "-v", f"{M['vol']:.2f}", f"{MUSIC}/{f}"])
+            M["proc"].wait()
+def music(action, vol=None):
+    if action == "play": M["on"] = True
+    elif action == "stop":
+        M["on"] = False
+        if M["proc"] and M["proc"].poll() is None: M["proc"].terminate()
+    elif action == "next" and M["proc"] and M["proc"].poll() is None: M["proc"].terminate()
+    elif action == "vol" and vol is not None:
+        M["vol"] = max(0.0, min(1.0, float(vol)))
+        if M["on"] and M["proc"] and M["proc"].poll() is None: M["proc"].terminate()   # restart track at new volume
+    broadcast()
+
+# ---------------- OBS (optional) ----------------
+OBS_STATE = {"ok": False}
+def obs_client():
+    import logging, socket
+    logging.getLogger("obsws_python").setLevel(logging.CRITICAL)
+    socket.create_connection(("127.0.0.1", 4455), timeout=0.5).close()   # cheap check before the noisy client
+    import obsws_python as obs
+    pw = open(os.path.expanduser("~/.config/obs-demoday/ws-pass")).read().strip()
+    return obs.ReqClient(host="127.0.0.1", port=4455, password=pw, timeout=2)
+def obs_loop():
+    global OBS_STATE
+    while True:
+        try:
+            c = obs_client()
+            r, st = c.get_record_status(), c.get_stream_status()
+            scenes = [s["sceneName"] for s in reversed(c.get_scene_list().scenes)]
+            OBS_STATE = {"ok": True, "rec": r.output_active, "tc": r.output_timecode.split(".")[0], "live": st.output_active,
+                         "scene": c.get_current_program_scene().scene_name, "scenes": scenes}
+        except Exception: OBS_STATE = {"ok": False}
+        time.sleep(2)
+def obs_do(d):
+    c = obs_client()
+    if d.get("rec") == "start": c.start_record()
+    elif d.get("rec") == "stop": c.stop_record()
+    if d.get("scene"): c.set_current_program_scene(d["scene"])
+
+# ---------------- HTTP ----------------
+def is_local(h): return h.client_address[0] in ("127.0.0.1", "::1")
+CT = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+      ".png": "image/png", ".svg": "image/svg+xml", ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".mov": "video/quicktime",
+      ".webm": "video/webm", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json", ".gif": "image/gif", ".webp": "image/webp"}
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def authed(self):
+        if is_local(self): return True
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        return q.get("k", [""])[0] == TOKEN or f"erk={TOKEN}" in (self.headers.get("Cookie") or "")
+    def send(self, code, body, ctype="application/json", extra=None):
+        if isinstance(body, str): body = body.encode()
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def file(self, path):
+        if not os.path.isfile(path): return self.send(404, "not found", "text/plain")
+        ext = os.path.splitext(path)[1].lower(); size = os.path.getsize(path)
+        rng = self.headers.get("Range")
+        if rng and ext in (".mp4", ".mov", ".webm", ".mp3"):   # video seeking
+            a, b = (rng.split("=")[1].split("-") + [""])[:2]; a = int(a or 0); b = int(b) if b else size - 1
+            with open(path, "rb") as f: f.seek(a); data = f.read(b - a + 1)
+            self.send_response(206); self.send_header("Content-Type", CT.get(ext, "application/octet-stream"))
+            self.send_header("Content-Range", f"bytes {a}-{b}/{size}"); self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+        self.send(200, open(path, "rb").read(), CT.get(ext, "application/octet-stream"), {"Cache-Control": "max-age=60"})
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); p = u.path
+        if p == "/api/ping": return self.send(200, '{"ok":true}')
+        if not self.authed(): return self.send(403, "forbidden", "text/plain")
+        ck = {} if is_local(self) else {"Set-Cookie": f"erk={TOKEN}; Path=/; Max-Age=86400; SameSite=Strict"}
+        if p in ("/", "/op"): return self.send(200, open(f"{HERE}/web/op.html", "rb").read(), "text/html; charset=utf-8", ck)
+        if p == "/led": return self.send(200, open(f"{HERE}/web/led.html", "rb").read(), "text/html; charset=utf-8")
+        if p == "/api/qr.svg":
+            import segno, io
+            u = urllib.parse.parse_qs(u.query).get("u", [""])[0][:400]; b = io.BytesIO()
+            segno.make(u or " ", error="m").save(b, kind="svg", scale=10, border=0, dark="#000", light="#fff")
+            return self.send(200, b.getvalue(), "image/svg+xml")
+        if p == "/api/state": return self.send(200, json.dumps(public(), ensure_ascii=False))
+        if p == "/api/link":   # phone link, only shown to the local operator
+            if not is_local(self): return self.send(403, "local only", "text/plain")
+            ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
+            return self.send(200, json.dumps({"tailnet": f"http://{ts}:{PORT}/?k={TOKEN}" if ts else ""}))
+        if p == "/events":
+            q = queue.Queue(maxsize=200); CLIENTS.append(q)
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive"); self.end_headers()
+            try:
+                self.wfile.write(f"event: state\ndata: {json.dumps(public(), ensure_ascii=False)}\n\n".encode()); self.wfile.flush()
+                while True:
+                    try: msg = q.get(timeout=10)
+                    except queue.Empty: msg = b": ping\n\n"
+                    self.wfile.write(msg); self.wfile.flush()
+            except Exception: pass
+            finally:
+                if q in CLIENTS: CLIENTS.remove(q)
+            return
+        m = re.fullmatch(r"/item/([\w-]+)/(.+)", p)
+        if m:
+            it = next((x for x in S["items"] if x["id"] == m.group(1)), None)
+            if not it: return self.send(404, "no item", "text/plain")
+            rel = urllib.parse.unquote(m.group(2))
+            base = it["root"] if it["type"] == "web" else f"{SDIR}/items/{it['id']}"
+            full = os.path.realpath(os.path.join(base, rel))
+            if not full.startswith(os.path.realpath(base)): return self.send(403, "no", "text/plain")
+            return self.file(full)
+        if p.startswith("/static/"):
+            full = os.path.realpath(f"{HERE}/web/{p[8:]}")
+            if not full.startswith(f"{HERE}/web/"): return self.send(403, "no", "text/plain")
+            return self.file(full)
+        self.send(404, "not found", "text/plain")
+
+    def do_POST(self):
+        if not self.authed(): return self.send(403, "forbidden", "text/plain")
+        p = urllib.parse.urlparse(self.path).path
+        n = int(self.headers.get("Content-Length") or 0)
+        if p == "/api/upload":   # raw body, name in ?name=
+            name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", ["upload"])[0]
+            save_upload(name, self.rfile.read(n)); return self.send(200, '{"ok":true}')
+        try: d = json.loads(self.rfile.read(n) or b"{}")
+        except Exception: d = {}
+        r = "ok"
+        try:
+            if p == "/api/next": r = step(+1)
+            elif p == "/api/prev": r = step(-1)
+            elif p == "/api/go": go(d.get("item"), d.get("page"))
+            elif p == "/api/item": next_item(int(d.get("dir", 1)))
+            elif p == "/api/black":
+                with LOCK: S["black"] = (not S["black"]) if d.get("on") is None else bool(d["on"])
+                changed()
+            elif p == "/api/mode":
+                with LOCK: S["mode"] = d.get("mode") if d.get("mode") in ("show", "share") else ("share" if S["mode"] == "show" else "show")
+                changed()
+            elif p == "/api/overlay":
+                with LOCK: S["overlay"] = {"kind": d.get("kind", "none"), "text": str(d.get("text", ""))[:500], "pos": d.get("pos", "full")}
+                changed()
+            elif p == "/api/timer":
+                with LOCK:
+                    t = S["timer"]; a = d.get("action")
+                    if a == "start" and not t["started"]: t["started"] = time.time()
+                    elif a == "pause" and t["started"]: t["acc"] += time.time() - t["started"]; t["started"] = None
+                    elif a == "reset": t["started"] = None; t["acc"] = 0.0
+                    if "dur" in d: t["dur"] = max(10, int(d["dur"]))
+                    if "on_led" in d: t["on_led"] = bool(d["on_led"])
+                changed()
+            elif p == "/api/import":
+                for src in d.get("paths", []): threading.Thread(target=import_path, args=(src, d.get("title")), daemon=True).start()
+            elif p == "/api/reorder":
+                with LOCK:
+                    ids = d["ids"]; cur = item()
+                    by = {x["id"]: x for x in S["items"]}
+                    S["items"] = [by[i] for i in ids if i in by] + [x for x in S["items"] if x["id"] not in ids]
+                    if cur: S["cur"]["item"] = S["items"].index(cur)
+                changed()
+            elif p == "/api/rename":
+                with LOCK:
+                    for x in S["items"]:
+                        if x["id"] == d["id"]: x["title"] = str(d["title"])[:60]
+                changed()
+            elif p == "/api/delete":
+                with LOCK:
+                    cur = item(); S["items"] = [x for x in S["items"] if x["id"] != d["id"]]
+                    S["cur"]["item"] = S["items"].index(cur) if cur in S["items"] else min(S["cur"]["item"], len(S["items"]) - 1)
+                    if cur not in S["items"]: S["cur"]["page"] = 0
+                changed()
+            elif p == "/api/music": music(d.get("action"), d.get("vol"))
+            elif p == "/api/obs": obs_do(d)
+            elif p == "/api/app":   # health ping from the Swift shell
+                APP.update({k: d[k] for k in ("led", "ledName", "ax", "listen", "screen", "mirroring") if k in d}); APP["seen"] = time.time()
+                return self.send(200, json.dumps({"mode": S["mode"], "rev": S["rev"]}))
+            else: return self.send(404, '{"error":"no such endpoint"}')
+        except Exception as e:
+            return self.send(500, json.dumps({"error": str(e)}))
+        self.send(200, json.dumps({"result": r}))
+
+def health_loop():   # tell panels when the shell stops reporting
+    last = None
+    while True:
+        alive = time.time() - APP["seen"] < 3
+        if alive != last: last = alive; broadcast()
+        time.sleep(1)
+
+if __name__ == "__main__":
+    for f in (inbox_loop, music_loop, obs_loop, health_loop): threading.Thread(target=f, daemon=True).start()
+    ips = ["127.0.0.1"]
+    ts = subprocess.run(["/usr/local/bin/tailscale", "ip", "-4"], capture_output=True, text=True).stdout.strip()
+    if ts: ips.append(ts)
+    for ip in ips[1:]:
+        try:
+            srv = ThreadingHTTPServer((ip, PORT), H); srv.daemon_threads = True
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        except OSError as e: print(f"skip {ip}: {e}")
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H); srv.daemon_threads = True
+    print(f"Event Runner on http://127.0.0.1:{PORT}  show={SHOW}", flush=True)
+    srv.serve_forever()

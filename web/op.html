@@ -1,0 +1,268 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Event Runner</title>
+<style>
+:root{--bg:#101210;--card:#1a1d1a;--line:#2c312c;--tx:#e9ece6;--mut:#8b938a;--acc:#e8c547;--red:#ff5a4f;--grn:#4fd17a}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.35 system-ui,-apple-system,sans-serif;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:var(--tx);background:#262a26;border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer}
+button:active{transform:translateY(1px)}
+button.on{background:var(--acc);color:#111;border-color:var(--acc)}
+button.danger.on{background:var(--red);border-color:var(--red);color:#fff}
+input,textarea,select{font:inherit;color:var(--tx);background:#0c0e0c;border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;-webkit-user-select:text;user-select:text}
+.wrap{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr);gap:12px;padding:12px;height:100vh}
+.col{display:flex;flex-direction:column;gap:12px;min-height:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+h3{margin:0 0 8px;font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.02em}
+.stage{display:grid;grid-template-columns:2fr 1fr;gap:10px;align-items:start}
+.screen{position:relative;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden;border:2px solid #333}
+.screen.live{border-color:var(--red)}
+.screen img{width:100%;height:100%;object-fit:contain;display:block}
+.screen .cap{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;color:#9aa;font-weight:600}
+.tag{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.7);padding:2px 6px;border-radius:5px;font-size:11px;font-weight:700}
+.live .tag{background:var(--red);color:#fff}
+.where{margin-top:6px;color:var(--mut);font-size:13px}
+.where b{color:var(--tx)}
+.nav{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:10px}
+.nav button{padding:18px;font-size:20px;font-weight:700}
+.nav .next{background:#2f3a2f}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.row button{flex:1}
+.list{overflow:auto;flex:1;min-height:120px;margin:0 -4px;padding:0 4px}
+.it{display:grid;grid-template-columns:22px 88px 1fr auto;gap:8px;align-items:center;padding:6px;border-radius:8px;border:1px solid transparent;cursor:pointer}
+.it:hover{background:#202420}
+.it.cur{border-color:var(--red);background:#251c1b}
+.it.drag{opacity:.4}
+.it.over{border-top:2px solid var(--acc)}
+.it .n{color:var(--mut);font-variant-numeric:tabular-nums;text-align:right}
+.it .th{width:88px;aspect-ratio:16/9;background:#000;border-radius:4px;object-fit:cover;display:flex;align-items:center;justify-content:center;font-size:10px;color:#777;overflow:hidden}
+.it .t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.it .s{color:var(--mut);font-size:12px}
+.it .x{opacity:.35;padding:4px 8px;background:none;border:0}
+.it .x:hover{opacity:1;color:var(--red)}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:10px;text-align:center;color:var(--mut);margin-top:8px}
+.drop.hot{border-color:var(--acc);color:var(--acc)}
+.timer{font:700 44px ui-monospace,Menlo,monospace;text-align:center;font-variant-numeric:tabular-nums}
+.timer.warn{color:var(--acc)}.timer.over{color:var(--red)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#555;margin-right:6px}
+.dot.ok{background:var(--grn)}.dot.bad{background:var(--red)}.dot.rec{background:var(--red);animation:b 1s infinite}
+@keyframes b{50%{opacity:.3}}
+.health{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:12px;color:var(--mut)}
+.small{font-size:12px;color:var(--mut)}
+.imp{font-size:12px;margin-top:6px}
+.imp .failed{color:var(--red)}.imp .working{color:var(--acc)}
+.keys{font-size:11px;color:var(--mut);margin-top:8px}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 4px;font:11px ui-monospace,monospace}
+#conn{position:fixed;top:0;left:0;right:0;background:var(--red);color:#fff;text-align:center;padding:4px;font-weight:700;display:none;z-index:9}
+@media (max-width:820px){
+  .wrap{grid-template-columns:1fr;height:auto}
+  .stage{grid-template-columns:1fr}
+  .stage .nextbox{display:none}
+  .list{max-height:50vh}
+  .grid2{grid-template-columns:1fr}
+  .keys,.droprow{display:none}
+  .col{display:contents}
+  .wrap>.col>*{order:3}
+  .wrap>.col>.stagecard{order:1}
+  .wrap>.col>.ordercard{order:2;max-height:70vh}
+}
+</style></head>
+<body>
+<div id="conn">Lost connection to Event Runner. Retrying…</div>
+<div class="wrap">
+ <div class="col">
+  <div class="card stagecard">
+   <div class="stage">
+    <div><div class="screen live" id="now"><span class="tag">ON LED</span></div><div class="where" id="where"></div></div>
+    <div class="nextbox"><div class="screen" id="nxt"><span class="tag">NEXT</span></div><div class="where" id="nwhere"></div></div>
+   </div>
+   <div class="nav"><button id="prev">◀ Back</button><button id="next" class="next">Next ▶</button></div>
+   <div class="row">
+    <button id="pitem">⏮ Prev item</button><button id="nitem">Next item ⏭</button>
+    <button id="black" class="danger">Black</button><button id="share">Laptop screen</button>
+   </div>
+   <div class="keys"><kbd>→</kbd>/<kbd>Space</kbd> next · <kbd>←</kbd> back · <kbd>]</kbd>/<kbd>[</kbd> item · <kbd>B</kbd> black · <kbd>S</kbd> laptop screen · <kbd>T</kbd> timer · clicker works anywhere</div>
+  </div>
+  <div class="grid2">
+   <div class="card">
+    <h3>PITCH TIMER</h3>
+    <div class="timer" id="tm">5:00</div>
+    <div class="row"><button data-m="3">3m</button><button data-m="5">5m</button><button data-m="7">7m</button><button data-m="10">10m</button></div>
+    <div class="row"><button id="tstart">Start</button><button id="treset">Reset</button><button id="tled">On LED</button></div>
+   </div>
+   <div class="card">
+    <h3>TEXT ON LED</h3>
+    <textarea id="msg" rows="2" placeholder="Type a message, or a link + caption for QR"></textarea>
+    <div class="row"><button id="ofull">Full</button><button id="otop">Top banner</button><button id="oqr">QR</button><button id="oclear">Clear</button></div>
+   </div>
+  </div>
+  <div class="grid2">
+   <div class="card">
+    <h3>MUSIC</h3>
+    <div class="small" id="mtrack">Off</div>
+    <div class="row"><button id="mplay">▶ Play</button><button id="mnext">⏭</button><button id="mstop">■ Stop</button></div>
+    <input type="range" id="mvol" min="0" max="1" step="0.05" style="margin-top:8px">
+   </div>
+   <div class="card">
+    <h3>RECORDING (OBS)</h3>
+    <div id="obs" class="small">OBS not running</div>
+    <div class="row" id="scenes"></div>
+   </div>
+  </div>
+ </div>
+ <div class="col">
+  <div class="card ordercard" style="flex:1;display:flex;flex-direction:column;min-height:0">
+   <h3>RUNNING ORDER <span id="count"></span></h3>
+   <div class="list" id="list"></div>
+   <div class="droprow">
+    <div class="drop" id="drop">Drop PDF, Keynote, PowerPoint, images, video or a deck folder here<br><span class="small">or put files in ~/EventRunner/Inbox · Canva: Share → Download → PDF</span></div>
+   </div>
+   <div class="row"><input id="url" placeholder="Paste a link (Canva, Google Slides, demo site)"><button id="addurl" style="flex:0 0 auto">Add</button></div>
+   <div class="imp" id="imps"></div>
+  </div>
+  <div class="card">
+   <h3>HEALTH</h3>
+   <div class="health" id="health"></div>
+   <div class="small" id="phone" style="margin-top:8px"></div>
+  </div>
+ </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let S = null, skew = 0;
+const post = (p, d = {}) => fetch(p, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(d)}).then(r => r.json()).catch(() => ({}));
+const pad = n => String(n).padStart(3, '0');
+const thumb = (it, p) => `/item/${it.id}/t${pad(p + 1)}.jpg`;
+const kindLabel = it => ({pending: 'importing…', slides: `${it.pages} slides`, web: 'web deck', link: 'link → laptop screen', video: 'video'})[it.type] || it.type;
+function screenHTML(it, page, tag) {
+  if (!it) return `<span class="tag">${tag}</span><div class="cap">—</div>`;
+  if (it.type === 'slides') return `<img src="${thumb(it, page)}"><span class="tag">${tag}</span>`;
+  return `<span class="tag">${tag}</span><div class="cap">${esc(it.title)}<br>${kindLabel(it)}</div>`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
+function nextOf() {
+  const it = S.items[S.cur.item];
+  if (it && it.type === 'slides' && S.cur.page + 1 < it.pages) return [it, S.cur.page + 1, `slide ${S.cur.page + 2} / ${it.pages}`];
+  const n = S.items[S.cur.item + 1];
+  return n ? [n, 0, `next item: ${esc(n.title)}`] : [null, 0, 'end of show'];
+}
+let listKey = '';
+function render() {
+  const it = S.items[S.cur.item];
+  const nowEl = $('now');
+  nowEl.innerHTML = S.mode === 'share' ? `<span class="tag">ON LED</span><div class="cap">Laptop screen (mirror)</div>` : screenHTML(it, S.cur.page, 'ON LED');
+  if (S.black) nowEl.innerHTML = `<span class="tag">ON LED</span><div class="cap" style="color:#666">BLACK</div>`;
+  if (S.overlay.kind !== 'none' && S.overlay.text) nowEl.insertAdjacentHTML('beforeend', `<div class="cap" style="background:rgba(24,29,24,.85);color:#fff;${S.overlay.pos === 'top' && S.overlay.kind === 'text' ? 'bottom:auto;height:24%' : ''}">${S.overlay.kind === 'qr' ? 'QR: ' : ''}${esc(S.overlay.text.split('\n')[S.overlay.kind === 'qr' ? 1 : 0] || S.overlay.text)}</div>`);
+  $('where').innerHTML = it ? `<b>${S.cur.item + 1}. ${esc(it.title)}</b> · ${it.type === 'slides' ? `slide ${S.cur.page + 1} / ${it.pages}` : kindLabel(it)}${it.type === 'slides' && S.cur.page + 1 === it.pages ? ' · <span style="color:var(--acc)">last slide</span>' : ''}` : 'No items. Drop decks on the right.';
+  const [n, np, nl] = nextOf();
+  $('nxt').innerHTML = screenHTML(n, np, 'NEXT'); $('nwhere').innerHTML = nl;
+  $('black').classList.toggle('on', S.black); $('share').classList.toggle('on', S.mode === 'share');
+  // list
+  const k = JSON.stringify([S.items.map(x => [x.id, x.title, x.pages]), S.cur.item]);
+  if (k !== listKey) {
+    listKey = k;
+    $('list').innerHTML = S.items.map((x, i) => `<div class="it${i === S.cur.item ? ' cur' : ''}" draggable="true" data-i="${i}" data-id="${x.id}">
+      <div class="n">${i + 1}</div>
+      ${x.type === 'slides' ? `<img class="th" loading="lazy" src="${thumb(x, 0)}">` : `<div class="th">${x.type}</div>`}
+      <div><div class="t">${esc(x.title)}</div><div class="s">${kindLabel(x)}</div></div>
+      <button class="x" data-del="${x.id}" title="Remove">✕</button></div>`).join('');
+    const cur = $('list').querySelector('.cur'); if (cur) cur.scrollIntoView({block: 'nearest'});
+  }
+  $('count').textContent = S.items.length ? `· ${S.items.length}` : '';
+  $('imps').innerHTML = S.imports.slice().reverse().filter(j => j.status !== 'done' || Date.now() / 1000 - 0 > 0).slice(0, 4).map(j =>
+    `<div class="${j.status}">${j.status === 'working' ? '⏳' : j.status === 'failed' ? '✕' : '✓'} ${esc(j.name)}${j.error ? ' — ' + esc(j.error) : ''}</div>`).join('');
+  // music
+  $('mtrack').textContent = S.music.on ? '♪ ' + S.music.track : (S.music.count ? `Off · ${S.music.count} tracks in ~/EventRunner/music` : 'Put mp3s in ~/EventRunner/music');
+  $('mplay').classList.toggle('on', S.music.on);
+  if (document.activeElement !== $('mvol')) $('mvol').value = S.music.vol;
+  // obs
+  const o = S.obs;
+  $('obs').innerHTML = o.ok ? `<span class="dot ${o.rec ? 'rec' : ''}"></span>${o.rec ? 'REC ' + o.tc : 'Not recording'}${o.live ? ' · <b style="color:var(--red)">LIVE</b>' : ''}
+    <div class="row"><button id="rec" class="${o.rec ? 'danger on' : ''}">${o.rec ? 'Stop recording' : 'Start recording'}</button></div>` : 'OBS not running (optional)';
+  if (o.ok) $('rec').onclick = () => { if (!o.rec || confirm('Stop the recording?')) post('/api/obs', {rec: o.rec ? 'stop' : 'start'}); };
+  $('scenes').innerHTML = o.ok ? o.scenes.map(s => `<button class="${s === o.scene ? 'on' : ''}" data-scene="${esc(s)}">${esc(s)}</button>`).join('') : '';
+  // health
+  const a = S.app, h = [];
+  const d = (ok, label) => h.push(`<div><span class="dot ${ok ? 'ok' : 'bad'}"></span>${label}</div>`);
+  d(a.alive, a.alive ? 'Event Runner app' : 'App not running (LED window closed)');
+  if (a.alive) {
+    d(a.led, a.led ? `LED: ${esc(a.ledName || 'external display')}` : 'No LED display (preview window)');
+    d(a.ax, a.ax ? 'Clicker: works anywhere' : 'Clicker: needs Accessibility');
+    d(a.screen, a.screen ? 'Laptop mirror ready' : 'Mirror: needs Screen Recording');
+  }
+  d(o.ok, o.ok ? 'OBS connected' : 'OBS off');
+  $('health').innerHTML = h.join('');
+  tick();
+}
+function fmt(s) { const neg = s < 0; s = Math.abs(Math.round(s)); return (neg ? '-' : '') + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function tick() {
+  if (!S) return;
+  const t = S.timer, now = Date.now() / 1000 + skew;
+  const left = t.dur - (t.acc + (t.started ? now - t.started : 0));
+  $('tm').textContent = fmt(left); $('tm').className = 'timer' + (left < 0 ? ' over' : left <= 60 ? ' warn' : '');
+  $('tstart').textContent = t.started ? 'Pause' : 'Start'; $('tstart').classList.toggle('on', !!t.started);
+  $('tled').classList.toggle('on', t.on_led);
+  document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', +b.dataset.m * 60 === t.dur));
+}
+setInterval(tick, 250);
+// actions
+$('next').onclick = () => post('/api/next'); $('prev').onclick = () => post('/api/prev');
+$('nitem').onclick = () => post('/api/item', {dir: 1}); $('pitem').onclick = () => post('/api/item', {dir: -1});
+$('black').onclick = () => post('/api/black'); $('share').onclick = () => post('/api/mode');
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => post('/api/timer', {action: 'reset', dur: +b.dataset.m * 60}));
+$('tstart').onclick = () => post('/api/timer', {action: S.timer.started ? 'pause' : 'start'});
+$('treset').onclick = () => post('/api/timer', {action: 'reset'});
+$('tled').onclick = () => post('/api/timer', {on_led: !S.timer.on_led});
+$('ofull').onclick = () => post('/api/overlay', {kind: 'text', text: $('msg').value, pos: 'full'});
+$('otop').onclick = () => post('/api/overlay', {kind: 'text', text: $('msg').value, pos: 'top'});
+$('oqr').onclick = () => { const v = $('msg').value.trim(); if (!/^https?:\/\//.test(v)) return alert('Start with the link, caption on the next line'); post('/api/overlay', {kind: 'qr', text: v}); };
+$('oclear').onclick = () => post('/api/overlay', {kind: 'none'});
+$('mplay').onclick = () => post('/api/music', {action: 'play'}); $('mnext').onclick = () => post('/api/music', {action: 'next'});
+$('mstop').onclick = () => post('/api/music', {action: 'stop'}); $('mvol').onchange = e => post('/api/music', {action: 'vol', vol: +e.target.value});
+$('scenes').onclick = e => { const s = e.target.dataset.scene; if (s) post('/api/obs', {scene: s}); };
+$('addurl').onclick = () => { const u = $('url').value.trim(); if (/^https?:\/\//.test(u)) { post('/api/import', {paths: [u]}); $('url').value = ''; } };
+// list: click = go, ✕ = remove, dblclick = rename, drag = reorder
+$('list').onclick = e => {
+  const del = e.target.dataset.del;
+  if (del) { const x = S.items.find(i => i.id === del); if (confirm(`Remove "${x.title}" from the show?`)) post('/api/delete', {id: del}); return; }
+  const row = e.target.closest('.it'); if (row) post('/api/go', {item: +row.dataset.i});
+};
+$('list').ondblclick = e => { const row = e.target.closest('.it'); if (!row) return; const x = S.items[+row.dataset.i]; const t = prompt('Name', x.title); if (t) post('/api/rename', {id: x.id, title: t}); };
+let dragId = null;
+$('list').ondragstart = e => { const r = e.target.closest('.it'); if (r) { dragId = r.dataset.id; r.classList.add('drag'); } };
+$('list').ondragend = () => { dragId = null; document.querySelectorAll('.it').forEach(r => r.classList.remove('drag', 'over')); };
+$('list').ondragover = e => { if (!dragId) return; e.preventDefault(); document.querySelectorAll('.it').forEach(r => r.classList.remove('over')); const r = e.target.closest('.it'); if (r) r.classList.add('over'); };
+$('list').ondrop = e => {
+  if (!dragId) return; e.preventDefault(); e.stopPropagation();
+  const r = e.target.closest('.it'); const ids = S.items.map(x => x.id).filter(i => i !== dragId);
+  const at = r ? ids.indexOf(r.dataset.id) : ids.length; ids.splice(at < 0 ? ids.length : at, 0, dragId);
+  post('/api/reorder', {ids});
+};
+// file drop anywhere
+const drop = $('drop');
+window.addEventListener('dragover', e => { if (dragId) return; e.preventDefault(); drop.classList.add('hot'); });
+window.addEventListener('dragleave', e => { if (!e.relatedTarget) drop.classList.remove('hot'); });
+window.addEventListener('drop', async e => {
+  if (dragId) return; e.preventDefault(); drop.classList.remove('hot');
+  for (const f of e.dataTransfer.files) await fetch('/api/upload?name=' + encodeURIComponent(f.name), {method: 'POST', body: f});
+});
+// keys
+window.addEventListener('keydown', e => {
+  if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) || e.metaKey || e.ctrlKey) return;
+  const k = e.key, map = {ArrowRight: '/api/next', ' ': '/api/next', ArrowLeft: '/api/prev', b: '/api/black', B: '/api/black', s: '/api/mode', S: '/api/mode'};
+  if (map[k]) { e.preventDefault(); post(map[k]); }
+  else if (k === ']') post('/api/item', {dir: 1}); else if (k === '[') post('/api/item', {dir: -1});
+  else if (k === 't' || k === 'T') $('tstart').click();
+});
+// live state
+function connect() {
+  const es = new EventSource('/events');
+  es.addEventListener('state', e => { S = JSON.parse(e.data); skew = S.now - Date.now() / 1000; $('conn').style.display = 'none'; render(); });
+  es.onerror = () => { $('conn').style.display = 'block'; };
+}
+connect();
+if (['127.0.0.1', 'localhost'].includes(location.hostname))
+  fetch('/api/link').then(r => r.json()).then(d => { if (d.tailnet) $('phone').innerHTML = `Phone (Tailscale): <img src="/api/qr.svg?u=${encodeURIComponent(d.tailnet)}" style="width:84px;height:84px;background:#fff;padding:4px;border-radius:4px;vertical-align:middle;margin-left:6px">`; });
+</script>
+</body></html>
